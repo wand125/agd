@@ -9,7 +9,7 @@
 import { mkdirSync, statSync, appendFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
-import type { Session } from "./server";
+import type { Session } from "./types";
 
 const HOME = homedir();
 const SOCK_DIR = join(HOME, ".cache", "agd", "ssh");

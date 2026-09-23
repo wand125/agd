@@ -1,18 +1,12 @@
 // agd web — AI Agent Session Dashboard server (Bun)
 // 実行中の Claude Code / Codex セッションの一覧・ライブ画面・ログ閲覧・入力送信・通知を
 // ブラウザに提供する。起動: bun run server.ts (デフォルト http://localhost:8787)
+import { type RolloutMeta, type Session, type GitInfo, type SearchHit, type IndexTarget, type Snapshot, type RemoteSession, type SshAttach, type StatusChange } from "./types";
 import { readdirSync, statSync, existsSync, readFileSync, openSync, readSync, closeSync, mkdirSync } from "fs";
 import { join } from "path";
-import { forEachLineChunk, readHead, readTranscript, truncateEntry, type LogEntry } from "./transcript";
-import {
-  detectPrompt, detectAskPrompt, parseTmuxPanes, TMUX_PANE_FORMAT,
-  type PromptInfo, type TmuxPane,
-} from "./screen";
-import {
-  remoteSessions, remoteCapture, remoteSend, remoteKey, remoteClose, remotePing, remoteNew, remoteResume,
-  syncRemoteTranscript, remoteSelectPane,
-  type RemoteHost,
-} from "./remote";
+import { forEachLineChunk, readHead, readTranscript, truncateEntry } from "./transcript";
+import { detectPrompt, detectAskPrompt, parseTmuxPanes, TMUX_PANE_FORMAT, type PromptInfo, type TmuxPane } from "./screen";
+import { remoteSessions, remoteCapture, remoteSend, remoteKey, remoteClose, remotePing, remoteNew, remoteResume, syncRemoteTranscript, remoteSelectPane, type RemoteHost } from "./remote";
 import { homedir } from "os";
 
 const PORT = Number(process.env.AGD_PORT || 8787);
@@ -80,9 +74,6 @@ async function osascriptResult(script: string, args: string[] = [], timeoutMs = 
 async function osascript(script: string, args: string[] = [], timeoutMs = OSASCRIPT_TIMEOUT_MS): Promise<string> {
   return (await osascriptResult(script, args, timeoutMs)).out;
 }
-
-// ---------------------------------------------------------------- rollout メタキャッシュ
-type RolloutMeta = { path: string; id: string; cwd: string; mtime: number; started: number };
 const rolloutCache = new Map<string, RolloutMeta>(); // path → meta
 let lastRolloutScan = 0;
 
@@ -237,30 +228,7 @@ function codexNameFor(sid: string, path?: string): string {
 }
 
 // ---------------------------------------------------------------- セッション収集
-export type { PromptInfo };
-export type GitInfo = { branch: string; dirty: number; ahead: number; behind: number };
-export type Session = {
-  key: string;            // agent:sid
-  agent: "claude" | "codex";
-  sid: string;
-  name: string;
-  title?: string;        // Claude アプリの表示名(ai-title)。あれば併記する
-  cwd: string;
-  status: string;         // busy | waiting | idle | resumable
-  running: boolean;
-  tty: string;            // ttysNNN ("" なら不明)
-  pid?: number;
-  ageS: number;           // 最終アクティビティからの秒数(概算)
-  prompt?: PromptInfo;    // 画面から検出した選択プロンプト
-  git?: GitInfo;
-  stalled?: boolean;      // iTerm2 AppleScript がタイムアウトした tty は一時隔離する
-  // 手元の tmux ペイン位置("work:3.0" 形式)。ブラウザを別マシンで開いていると
-  // ジャンプが届かないため、代わりに attach コマンドを組み立てるのに使う。
-  // 上の remote.target と違い、これは母艦自身で動いている tmux を指す
-  tmuxTarget?: string;
-  // ssh 越しの tmux ペイン。これがあるとキャプチャ・操作は remote 経由になる
-  remote?: { host: string; paneId: string; target: string };
-};
+export type * from "./types";
 
 // `claude agents --json` はセッションが増えると 1 分前後かかることがある(実測 58〜88 秒)。
 // poll() から同期的に呼ぶとポーリングごと詰まって一覧が空になるため、ssh の remote 系と
@@ -835,7 +803,6 @@ async function captureScreens(ttys: string[]): Promise<Map<string, string>> {
   return result;
 }
 
-
 // ---------------------------------------------------------------- git 情報(15秒キャッシュ)
 const gitCache = new Map<string, { info: GitInfo | null; at: number }>();
 async function gitInfo(cwd: string): Promise<GitInfo | null> {
@@ -1249,9 +1216,6 @@ function findClaudeTranscript(sid: string): string | null {
   return null;
 }
 
-// ---------------------------------------------------------------- 横断ログ検索
-type SearchHit = { agent: string; sid: string; name: string; cwd: string; mtime: number; count: number; snippet: string };
-
 // Claude アプリ(Remote Control 等)に出る表示名。トランスクリプトに
 // {"type":"ai-title","aiTitle":"…"} として記録される。会話が進むと更新される
 // ため、最後に現れたものを採用する。mtime が変わるまでは再走査しない。
@@ -1387,7 +1351,6 @@ async function searchLogs(q: string): Promise<SearchHit[]> {
 // SQLite/FTS/LLM要約は search-worker.ts(別スレッド)で実行し、メインの
 // イベントループ(HTTP/ポーリング)を決してブロックさせない。
 const INDEX_DAYS = Number(process.env.AGD_INDEX_DAYS || 14);
-type IndexTarget = { path: string; agent: "claude" | "codex"; sid: string; mtime: number };
 function indexTargets(): IndexTarget[] {
   const cutoff = Date.now() - INDEX_DAYS * 86400_000;
   const out: IndexTarget[] = [];
@@ -1557,9 +1520,6 @@ function customCommands(agent: string, cwd: string): [string, string][] {
   return out;
 }
 
-// ---------------------------------------------------------------- ポーリング + WebSocket
-type Snapshot = { sessions: (Session & { screen?: string })[]; at: number };
-
 // フロント資産の版。更新するとクライアントが自動リロードする。
 // agd.app(WKWebView)は独自キャッシュを持ち手動リロード手段も限られるため、
 // 「サーバーだけ更新してUIが古いまま」という事故を防ぐ。
@@ -1575,11 +1535,6 @@ let lastSnapshot: Snapshot = { sessions: [], at: 0 };
 const keyAssign = new Map<string, string>();  // "agent:sid:pid" → 確定済みカードキー
 const prevStatus = new Map<string, string>();
 const wsClients = new Set<any>();
-
-// ---------------------------------------------------------------- リモート(ssh + tmux)
-// ssh は往復が読めないためメインのポーリングとは分離し、独立タイマーで
-// キャッシュを更新する。poll() はキャッシュを読むだけなので遅延に巻き込まれない。
-type RemoteSession = Session & { screen?: string };
 const remoteCache = new Map<string, { list: RemoteSession[]; at: number }>();
 const REMOTE_POLL_MS = 5000;
 const REMOTE_STALE_MS = 60_000;   // これを超えて更新できないホストは一覧から落とす
@@ -1598,13 +1553,6 @@ function remoteCacheList(): RemoteSession[] {
   }
   return out;
 }
-
-// カードキーから remote 情報を引く。操作系 API はまずこれを見て、
-// 該当すれば ssh 経由に振り分ける(リモートは tty を持たないため)
-// 手元のターミナルで `ssh <host> ... tmux attach -t <session>` を開いていれば、
-// その tty にフォーカスすればリモートの画面が見られる。f(ジャンプ)を
-// リモートでも成立させるため、ローカルの ssh プロセスから対応表を作る。
-type SshAttach = { host: string; tmuxSession: string; tty: string };
 let sshAttachCache: { at: number; list: SshAttach[] } = { at: 0, list: [] };
 
 async function sshAttachments(): Promise<SshAttach[]> {
@@ -1775,8 +1723,6 @@ function applyPrompts(running: Session[], screens: Map<string, string>) {
     if (confident && s.status === "idle") s.status = "waiting";
   }
 }
-
-type StatusChange = { key: string; name: string; agent: string; from: string; to: string; tty: string };
 
 // 前回スナップショットとの状態差分。通知と要約の起点になる
 function detectChanges(running: Session[]): StatusChange[] {
