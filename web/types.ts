@@ -2,6 +2,7 @@
 // 実行処理を持たず、各モジュールから型だけを参照できる。
 // ---------------------------------------------------------------- rollout メタキャッシュ
 import { type PromptInfo } from "./screen";
+
 export type RolloutMeta = { path: string; id: string; cwd: string; mtime: number; started: number };
 
 export type GitInfo = { branch: string; dirty: number; ahead: number; behind: number };

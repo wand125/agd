@@ -2,6 +2,7 @@
 // タイムアウト・終了待ち・エラー文字列の扱いを保持し、呼び出し時だけ実行する。
 // ---------------------------------------------------------------- 共通ユーティリティ
 import { OSASCRIPT_TIMEOUT_MS } from "./config";
+
 export async function runCommand(cmd: string[], input?: string, timeoutMs?: number) {
   const p = Bun.spawn(cmd, {
     stdin: input ? new TextEncoder().encode(input) : undefined,

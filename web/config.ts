@@ -4,6 +4,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { type RemoteHost } from "./remote";
 import { readFileSync } from "fs";
+
 export const PORT = Number(process.env.AGD_PORT || 8787);
 
 export const HOME = homedir();

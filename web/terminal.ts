@@ -10,6 +10,7 @@ import { sh, osascriptResult, shStrict, runCommand } from "./proc";
 import { join } from "path";
 import { SCROLLBACK, OSASCRIPT_TIMEOUT_MS, USE_TMUX } from "./config";
 import { type RemoteHost } from "./remote";
+
 const TMUX_CANDIDATES = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"];
 
 let tmuxBinCache: string | undefined;
