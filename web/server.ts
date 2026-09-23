@@ -1,18 +1,17 @@
 // agd web — AI Agent Session Dashboard server (Bun)
 // 実行中の Claude Code / Codex セッションの一覧・ライブ画面・ログ閲覧・入力送信・通知を
 // ブラウザに提供する。起動: bun run server.ts (デフォルト http://localhost:8787)
-import { fireSummaries, fireMacNotify } from "./notify";
-import { startIndexer, requestSummary, baseKey, summaryFor, isWorkerReady, workerSearch, enrichHits, getWorkerProgress } from "./index-client";
-import { rolloutEntries, codexNameFor, historyPrompt, rolloutById, psSnapshot, updateRolloutCache, loadCodexNames, claudeRunning, codexRunning, assignStableKeys, claudeRecent, codexRecent, fixZombieBusy, applyPrompts, gitInfo, refreshClaudeRunning } from "./detect";
+import { assetVersion, getSnapshot, remoteOf, remoteHostBySid, remoteHosts, remoteCacheFor, REMOTE_STALE_MS, deleteRemoteCache, pollRemotes, remoteCacheList, localTtyForRemote, remoteHostOf, addWsClient, removeWsClient, poll, REMOTE_POLL_MS } from "./poll";
+import { startIndexer, requestSummary, isWorkerReady, workerSearch, enrichHits, getWorkerProgress } from "./index-client";
+import { rolloutEntries, codexNameFor, historyPrompt, rolloutById, refreshClaudeRunning } from "./detect";
 import { configureLogDetection, findClaudeTranscript, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
-import { startItermHelper, captureScreens, isTtyStalled, tmuxTargetForTty, sshHostName, tmuxBin, sendKeysToTty, sendKeyToTty, openNew, sendToTty, closeTty, focusTty, openRemoteAttach, openResume } from "./terminal";
-import { loadConfig, PORT, getConfig, HOME, POLL_MS, BIND, TOKEN, READONLY, saveConfig } from "./config";
-import { type Session, type Snapshot, type RemoteSession, type SshAttach, type StatusChange } from "./types";
+import { startItermHelper, tmuxTargetForTty, sshHostName, tmuxBin, sendKeysToTty, sendKeyToTty, openNew, sendToTty, closeTty, focusTty, openRemoteAttach, openResume } from "./terminal";
+import { loadConfig, PORT, getConfig, HOME, BIND, TOKEN, READONLY, saveConfig } from "./config";
+import { type Session } from "./types";
 import { readdirSync, statSync, existsSync, mkdirSync } from "fs";
 import { join } from "path";
 import { readTranscript, truncateEntry } from "./transcript";
-import { detectPrompt } from "./screen";
-import { remoteSessions, remoteCapture, remoteSend, remoteKey, remoteClose, remotePing, remoteNew, remoteResume, syncRemoteTranscript, remoteSelectPane, type RemoteHost } from "./remote";
+import { remoteSend, remoteKey, remoteClose, remotePing, remoteNew, remoteResume, syncRemoteTranscript, remoteSelectPane } from "./remote";
 
 // ---------------------------------------------------------------- セッション収集
 export type * from "./types";
@@ -21,197 +20,7 @@ startItermHelper();
 loadConfig();
 
 startIndexer();
-
-// フロント資産の版。更新するとクライアントが自動リロードする。
-// agd.app(WKWebView)は独自キャッシュを持ち手動リロード手段も限られるため、
-// 「サーバーだけ更新してUIが古いまま」という事故を防ぐ。
-function assetVersion(): string {
-  let v = 0;
-  for (const f of ["app.js", "i18n.js", "core.js", "mobile.js", "index.html", "m.html"]) {
-    try { v = Math.max(v, statSync(join(import.meta.dir, "public", f)).mtimeMs); } catch {}
-  }
-  return String(Math.floor(v));
-}
 const ASSET_VERSION = assetVersion();
-let lastSnapshot: Snapshot = { sessions: [], at: 0 };
-const prevStatus = new Map<string, string>();
-const wsClients = new Set<any>();
-const remoteCache = new Map<string, { list: RemoteSession[]; at: number }>();
-const REMOTE_POLL_MS = 5000;
-const REMOTE_STALE_MS = 60_000;   // これを超えて更新できないホストは一覧から落とす
-
-function remoteHosts(): RemoteHost[] { return getConfig().remotes ?? []; }
-function remoteHostOf(host: string): RemoteHost | undefined {
-  return remoteHosts().find(h => h.host === host);
-}
-function remoteCacheList(): RemoteSession[] {
-  const now = Date.now();
-  const out: RemoteSession[] = [];
-  for (const [host, v] of remoteCache) {
-    if (now - v.at > REMOTE_STALE_MS) continue;
-    if (!remoteHostOf(host)) continue;   // 設定から消えたホストは出さない
-    out.push(...v.list);
-  }
-  return out;
-}
-let sshAttachCache: { at: number; list: SshAttach[] } = { at: 0, list: [] };
-
-async function sshAttachments(): Promise<SshAttach[]> {
-  if (Date.now() - sshAttachCache.at < 3000) return sshAttachCache.list;
-  const out = await psSnapshot();
-  const list: SshAttach[] = [];
-  for (const l of out.split("\n")) {
-    const m = l.trim().match(/^(\d+)\s+(\S+)\s+(.*)$/);
-    if (!m) continue;
-    const [, , tty, cmd] = m;
-    if (tty === "??" || !/(^|\/)ssh\s/.test(cmd)) continue;   // tty を持つ対話 ssh だけ
-    // 宛先は最初の非オプション引数。-o foo / -t のようなフラグは読み飛ばす
-    const toks = cmd.split(/\s+/).slice(1);
-    let host = "";
-    for (let i = 0; i < toks.length; i++) {
-      const tk = toks[i];
-      if (tk === "-o" || tk === "-i" || tk === "-p" || tk === "-l" || tk === "-F") { i++; continue; }
-      if (tk.startsWith("-")) continue;
-      host = tk.replace(/^.*@/, "");
-      break;
-    }
-    if (!host) continue;
-    // -t の値はクォートされることがある('ops' / "ops" / ops)
-    const sess = cmd.match(/tmux\s+(?:attach|attach-session|a)\b[^\n]*?-t\s+['"]?([A-Za-z0-9_.-]+)['"]?/)?.[1] ?? "";
-    list.push({ host, tmuxSession: sess, tty });
-  }
-  sshAttachCache = { at: Date.now(), list };
-  return list;
-}
-
-// リモートセッションに対応するローカル tty を返す(無ければ null)。
-// tmux セッション名まで一致するものを優先し、無ければ同ホストの ssh を使う。
-async function localTtyForRemote(host: string, target: string): Promise<string | null> {
-  const want = target.split(":")[0];              // "consult:0.0" → "consult"
-  const list = (await sshAttachments()).filter(a => a.host === host);
-  return list.find(a => a.tmuxSession === want)?.tty ?? list.find(a => !a.tmuxSession)?.tty ?? null;
-}
-
-// sid からリモートホストを引く(トランスクリプト取得用)。
-// リモートの sid はローカルに存在しないので、これで先に振り分ける。
-function remoteHostBySid(sid: string): RemoteHost | null {
-  if (!sid) return null;
-  for (const v of remoteCache.values()) {
-    const s = v.list.find(x => x.sid === sid && x.remote);
-    if (s?.remote) return remoteHostOf(s.remote.host) ?? null;
-  }
-  return null;
-}
-
-function remoteOf(key: string): { h: RemoteHost; paneId: string } | null {
-  if (!key) return null;
-  for (const v of remoteCache.values()) {
-    const s = v.list.find(x => x.key === key);
-    if (s?.remote) {
-      const h = remoteHostOf(s.remote.host);
-      if (h) return { h, paneId: s.remote.paneId };
-    }
-  }
-  return null;
-}
-
-let remotePolling = false;
-async function pollRemotes() {
-  if (remotePolling) return;
-  const hosts = remoteHosts();
-  if (!hosts.length) return;
-  remotePolling = true;
-  try {
-    await Promise.all(hosts.map(async h => {
-      try {
-        const list: RemoteSession[] = await remoteSessions(h);
-        // 画面も同時に取っておく(カード表示のたびに ssh を張らないため)
-        await Promise.all(list.map(async s => {
-          if (!s.remote) return;
-          const text = await remoteCapture(h, s.remote.paneId);
-          if (!text) return;
-          s.screen = text.trimEnd();
-          // waiting への昇格条件はローカルと揃える(カーソルだけの誤検出を防ぐ)
-          const p = detectPrompt(s.screen);
-          if (!p) return;
-          s.prompt = p;
-          const confident = p.kind === "numbered" || (s.agent === "codex" && p.kind === "cursor");
-          if (confident && s.status === "idle") s.status = "waiting";
-        }));
-        remoteCache.set(h.host, { list, at: Date.now() });
-      } catch (e: any) {
-        console.error(`remote ${h.host}: ${e?.message ?? e}`);
-      }
-    }));
-  } finally { remotePolling = false; }
-}
-
-// 前回スナップショットとの状態差分。通知と要約の起点になる
-function detectChanges(running: Session[]): StatusChange[] {
-  const changes: StatusChange[] = [];
-  for (const s of running) {
-    const prev = prevStatus.get(s.key);
-    if (prev && prev !== s.status) changes.push({ key: s.key, name: s.name, agent: s.agent, from: prev, to: s.status, tty: s.tty });
-    prevStatus.set(s.key, s.status);
-  }
-  return changes;
-}
-
-async function poll() {
-  try {
-    await updateRolloutCache();
-    loadCodexNames();
-    // claudeRunning() はキャッシュ読み出しのみ(取得は refreshClaudeRunning が別タイマーで行う)
-    const cr = claudeRunning();
-    const xr = await codexRunning();
-    const running = [...cr, ...xr, ...remoteCacheList()];
-    assignStableKeys(running);
-    const runningSids = new Set(running.map(s => s.sid));
-    const recents = [...claudeRecent(runningSids), ...codexRecent(runningSids)]
-      .filter(s => !runningSids.has(s.sid));
-    fixZombieBusy(running);
-    const screens = await captureScreens(running.map(s => s.tty));
-    applyPrompts(running, screens);
-    // git 情報(キャッシュ付き)
-    await Promise.all(running.map(async s => {
-      const g = await gitInfo(s.cwd);
-      if (g) s.git = g;
-    }));
-    const order: Record<string, number> = { waiting: 0, busy: 1, idle: 2, resumable: 3 };
-    const sessions = [...running, ...recents]
-      .sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || a.ageS - b.ageS)
-      // リモートは tty を持たず pollRemotes が s.screen を埋めているので温存する
-      .map(s => ({
-        ...s,
-        screen: (s as RemoteSession).screen ?? screens.get(s.tty),
-        summary: summaryFor(baseKey(s.key)),
-        stalled: s.tty && isTtyStalled(s.tty) ? true : undefined,
-        tmuxTarget: s.tty ? tmuxTargetForTty(s.tty) : undefined,
-      }));
-    // キーはカードの同一性そのもの。重複すると選択が複数行に出るなど表示が壊れるため、
-    // 最後に必ず一意化する(リモートは pid を持たず assignStableKeys の対象外)
-    {
-      const seen = new Set<string>();
-      for (const s of sessions) {
-        if (!seen.has(s.key)) { seen.add(s.key); continue; }
-        let i = 2, k = `${s.key}#${i}`;
-        while (seen.has(k)) k = `${s.key}#${++i}`;
-        s.key = k;
-        seen.add(k);
-      }
-    }
-    lastSnapshot = { sessions, at: Date.now() };
-    const changes = detectChanges(running);
-    fireSummaries(changes, running);
-    fireMacNotify(changes);
-    const msg = JSON.stringify({ type: "snapshot", ...lastSnapshot, changes, assetVersion: assetVersion() });
-    for (const ws of wsClients) { try { ws.send(msg); } catch {} }
-  } catch (e) {
-    console.error("poll error:", e);
-  } finally {
-    setTimeout(poll, POLL_MS);
-  }
-}
 
 // ---------------------------------------------------------------- HTTP サーバー
 const INDEX_HTML = join(import.meta.dir, "public", "index.html");
@@ -321,7 +130,7 @@ try {
     if (url.pathname === "/apple-touch-icon.png" || url.pathname === "/apple-touch-icon-precomposed.png")
       return new Response(Bun.file(join(import.meta.dir, "public", "apple-touch-icon.png")));
     if (url.pathname === "/api/sessions")
-      return Response.json(lastSnapshot);
+      return Response.json(getSnapshot());
     // SendUserFile で送られたファイルを配信する(ログのサムネイル用)。
     //
     // 任意のパスを読ませると、トークンを持つ相手にディスク全体を晒すことに
@@ -351,7 +160,7 @@ try {
       return new Response(Bun.file(want), { headers });
     }
     if (url.pathname === "/api/projects") {
-      const cwds = [...new Set(lastSnapshot.sessions.map(s => s.cwd).filter(Boolean))].sort();
+      const cwds = [...new Set(getSnapshot().sessions.map(s => s.cwd).filter(Boolean))].sort();
       return Response.json({ projects: cwds });
     }
     if (url.pathname === "/api/search") {
@@ -509,7 +318,7 @@ try {
         const now = Date.now();
         return Response.json({
           remotes: remoteHosts().map(h => {
-            const c = remoteCache.get(h.host);
+            const c = remoteCacheFor(h.host);
             return {
               ...h,
               sessions: c?.list.length ?? 0,
@@ -524,7 +333,7 @@ try {
         if (!host) return Response.json({ error: "host required" }, { status: 400 });
         const list = remoteHosts().filter(h => h.host !== host);
         if (!remove) list.push({ host: String(host), label, path });
-        else remoteCache.delete(String(host));
+        else deleteRemoteCache(String(host));
         getConfig().remotes = list;
         await saveConfig();
         if (!remove) pollRemotes();
@@ -544,7 +353,7 @@ try {
       // tty が取れないセッション(端末を閉じた後など)は pid に SIGTERM を送る。
       // これが無いと一覧から消せないカードが残り続ける
       if (!tty) {
-        const s = lastSnapshot.sessions.find(x => x.key === cardKey);
+        const s = getSnapshot().sessions.find(x => x.key === cardKey);
         if (s?.pid) {
           try { process.kill(s.pid, "SIGTERM"); return Response.json({ result: "ok(signal)" }); }
           catch (e: any) {
@@ -594,7 +403,7 @@ try {
       const { agent, sid, cwd, fork, cardKey } = await req.json();
       // 実行中セッションの複製はクライアント指定に関わらず必ず fork する
       // (素の resume だと同一トランスクリプトに追記されログが交錯するため)
-      const isRunning = lastSnapshot.sessions.some(s => s.running && s.sid === sid)
+      const isRunning = getSnapshot().sessions.some(s => s.running && s.sid === sid)
         || remoteCacheList().some(s => s.running && s.sid === sid);
       // /api/new と同じ理由でリモートは起動先のホストへ委譲する。
       // cwd は母艦に存在せず、仮に存在しても母艦で起動してしまうため
@@ -613,10 +422,10 @@ try {
   },
   websocket: {
     open(ws) {
-      wsClients.add(ws);
-      ws.send(JSON.stringify({ type: "snapshot", ...lastSnapshot, changes: [], assetVersion: assetVersion() }));
+      addWsClient(ws);
+      ws.send(JSON.stringify({ type: "snapshot", ...getSnapshot(), changes: [], assetVersion: assetVersion() }));
     },
-    close(ws) { wsClients.delete(ws); },
+    close(ws) { removeWsClient(ws); },
     message() {},
   },
   });
