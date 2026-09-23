@@ -1,6 +1,7 @@
 // agd web — AI Agent Session Dashboard server (Bun)
 // 実行中の Claude Code / Codex セッションの一覧・ライブ画面・ログ閲覧・入力送信・通知を
 // ブラウザに提供する。起動: bun run server.ts (デフォルト http://localhost:8787)
+import { sh, osascriptResult, osascript, shStrict, runCommand } from "./proc";
 import { OSASCRIPT_TIMEOUT_MS, CODEX_SESSIONS, CODEX_INDEX, BUSY_WINDOW_S, CLAUDE_PROJECTS, RECENT_LIMIT, CLAUDE_HISTORY, SCROLLBACK, loadConfig, PORT, USE_TMUX, INDEX_DAYS, getConfig, HOME, POLL_MS, BIND, TOKEN, READONLY, saveConfig } from "./config";
 import { type RolloutMeta, type Session, type GitInfo, type SearchHit, type IndexTarget, type Snapshot, type RemoteSession, type SshAttach, type StatusChange } from "./types";
 import { readdirSync, statSync, existsSync, readFileSync, openSync, readSync, closeSync, mkdirSync } from "fs";
@@ -9,58 +10,6 @@ import { forEachLineChunk, readHead, readTranscript, truncateEntry } from "./tra
 import { detectPrompt, detectAskPrompt, parseTmuxPanes, TMUX_PANE_FORMAT, type PromptInfo, type TmuxPane } from "./screen";
 import { remoteSessions, remoteCapture, remoteSend, remoteKey, remoteClose, remotePing, remoteNew, remoteResume, syncRemoteTranscript, remoteSelectPane, type RemoteHost } from "./remote";
 
-// ---------------------------------------------------------------- 共通ユーティリティ
-async function runCommand(cmd: string[], input?: string, timeoutMs?: number) {
-  const p = Bun.spawn(cmd, {
-    stdin: input ? new TextEncoder().encode(input) : undefined,
-    stderr: "pipe",
-  });
-  const outPromise = new Response(p.stdout).text();
-  const errPromise = new Response(p.stderr).text();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = timeoutMs === undefined ? false : await Promise.race([
-    p.exited.then(() => false),
-    new Promise<true>(resolve => { timer = setTimeout(() => resolve(true), timeoutMs); }),
-  ]);
-  if (timer) clearTimeout(timer);
-  if (timedOut) {
-    // Apple Events が詰まっても子プロセスを残さない。通常終了を少し待ち、だめなら強制終了する
-    try { p.kill("SIGTERM"); } catch {}
-    const exited = await Promise.race([
-      p.exited.then(() => true),
-      Bun.sleep(250).then(() => false),
-    ]);
-    if (!exited) {
-      try { p.kill("SIGKILL"); } catch {}
-    }
-  }
-  await p.exited;
-  const [out, err] = await Promise.all([outPromise, errPromise]);
-  return { out, err, timedOut };
-}
-
-async function sh(cmd: string[], input?: string, timeoutMs?: number): Promise<string> {
-  try {
-    const r = await runCommand(cmd, input, timeoutMs);
-    return r.timedOut ? "" : r.out;
-  } catch {
-    return "";
-  }
-}
-
-async function osascriptResult(script: string, args: string[] = [], timeoutMs = OSASCRIPT_TIMEOUT_MS) {
-  try {
-    const r = await runCommand(["osascript", "-e", script, ...args], undefined, timeoutMs);
-    const timedOut = r.timedOut || /AppleEvent timed out|-1712/i.test(r.err);
-    return { out: timedOut ? "" : r.out, timedOut };
-  } catch {
-    return { out: "", timedOut: false };
-  }
-}
-
-async function osascript(script: string, args: string[] = [], timeoutMs = OSASCRIPT_TIMEOUT_MS): Promise<string> {
-  return (await osascriptResult(script, args, timeoutMs)).out;
-}
 const rolloutCache = new Map<string, RolloutMeta>(); // path → meta
 let lastRolloutScan = 0;
 
@@ -942,19 +891,6 @@ async function sendKeyToTty(tty: string, key: string): Promise<string> {
   const r = await shStrict(["osascript", "-", `/dev/${tty}`, kind, payload], ITERM_KEY_SCRIPT, OSASCRIPT_TIMEOUT_MS);
   if (r === "error: timeout") markTtyStalled(tty);
   return r;
-}
-
-// stderr も見て AppleScript エラーを表面化させる版
-async function shStrict(cmd: string[], input?: string, timeoutMs?: number): Promise<string> {
-  try {
-    const r = await runCommand(cmd, input, timeoutMs);
-    if (r.timedOut || /AppleEvent timed out|-1712/i.test(r.err)) return "error: timeout";
-    if (r.out.trim()) return r.out.trim();
-    if (r.err.trim()) return "error: " + r.err.trim().split("\n")[0].slice(0, 200);
-    return "ok";
-  } catch (e: any) {
-    return "error: " + (e?.message ?? String(e));
-  }
 }
 
 // キー列を順に送る(カーソル選択: Down×n → Enter など)
