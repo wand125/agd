@@ -1,11 +1,11 @@
 // agd web — AI Agent Session Dashboard server (Bun)
 // 実行中の Claude Code / Codex セッションの一覧・ライブ画面・ログ閲覧・入力送信・通知を
 // ブラウザに提供する。起動: bun run server.ts (デフォルト http://localhost:8787)
-import { startIndexer, requestSummary, hasSummary, baseKey, summaryFor, isWorkerReady, workerSearch, enrichHits, getWorkerProgress } from "./index-client";
+import { fireSummaries, fireMacNotify } from "./notify";
+import { startIndexer, requestSummary, baseKey, summaryFor, isWorkerReady, workerSearch, enrichHits, getWorkerProgress } from "./index-client";
 import { rolloutEntries, codexNameFor, historyPrompt, rolloutById, psSnapshot, updateRolloutCache, loadCodexNames, claudeRunning, codexRunning, assignStableKeys, claudeRecent, codexRecent, fixZombieBusy, applyPrompts, gitInfo, refreshClaudeRunning } from "./detect";
 import { configureLogDetection, findClaudeTranscript, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
 import { startItermHelper, captureScreens, isTtyStalled, tmuxTargetForTty, sshHostName, tmuxBin, sendKeysToTty, sendKeyToTty, openNew, sendToTty, closeTty, focusTty, openRemoteAttach, openResume } from "./terminal";
-import { sh, osascript } from "./proc";
 import { loadConfig, PORT, getConfig, HOME, POLL_MS, BIND, TOKEN, READONLY, saveConfig } from "./config";
 import { type Session, type Snapshot, type RemoteSession, type SshAttach, type StatusChange } from "./types";
 import { readdirSync, statSync, existsSync, mkdirSync } from "fs";
@@ -19,20 +19,6 @@ export type * from "./types";
 configureLogDetection({ rolloutEntries, codexNameFor, historyPrompt });
 startItermHelper();
 loadConfig();
-
-let notifierPath: string | null | undefined; // undefined=未チェック
-async function macNotify(title: string, body: string, tty: string) {
-  if (notifierPath === undefined)
-    notifierPath = (await sh(["sh", "-c", "command -v terminal-notifier"])).trim() || null;
-  if (notifierPath) {
-    const args = [notifierPath, "-title", title, "-message", body, "-group", `agd-${tty || title}`];
-    if (tty) args.push("-execute", `curl -s -X POST http://localhost:${PORT}/api/focus -H 'Content-Type: application/json' -d '{"tty":"${tty}"}'`);
-    await sh(args);
-  } else {
-    await osascript(`display notification "${body.replace(/"/g, "'")}" with title "${title.replace(/"/g, "'")}"`);
-  }
-  console.log(`macos notify: ${title}`);
-}
 
 startIndexer();
 
@@ -169,25 +155,6 @@ function detectChanges(running: Session[]): StatusChange[] {
     prevStatus.set(s.key, s.status);
   }
   return changes;
-}
-
-// 要約トリガー: busy → idle/waiting の遷移時 + 要約未作成の実行中セッション
-function fireSummaries(changes: StatusChange[], running: Session[]) {
-  if (getConfig().summarize === false) return;
-  for (const c of changes)
-    if (c.from === "busy" && (c.to === "waiting" || c.to === "idle")) requestSummary(c.key);
-  for (const s of running)
-    if (!hasSummary(baseKey(s.key))) requestSummary(s.key, false, true);
-}
-
-// macOS 通知(busy→waiting/idle)
-function fireMacNotify(changes: StatusChange[]) {
-  if (!getConfig().macNotify) return;
-  for (const c of changes) {
-    if (c.from !== "busy" || (c.to !== "waiting" && c.to !== "idle")) continue;
-    const label = c.to === "waiting" ? "入力待ち" : "完了";
-    macNotify(`${c.name} — ${label}`, `${c.agent} / クリックでターミナルへ`, c.tty).catch(() => {});
-  }
 }
 
 async function poll() {
