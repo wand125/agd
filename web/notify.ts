@@ -4,6 +4,7 @@ import { sh, osascript } from "./proc";
 import { PORT, getConfig } from "./config";
 import { type StatusChange, type Session } from "./types";
 import { requestSummary, hasSummary, baseKey } from "./index-client";
+
 let notifierPath: string | null | undefined; // undefined=未チェック
 
 async function macNotify(title: string, body: string, tty: string) {

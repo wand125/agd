@@ -7,6 +7,7 @@ import { join } from "path";
 import { rolloutEntries, rolloutById, codexNameFor } from "./detect";
 import { findClaudeTranscript, claudeNameFor } from "./logs";
 import { readHead } from "./transcript";
+
 function indexTargets(): IndexTarget[] {
   const cutoff = Date.now() - INDEX_DAYS * 86400_000;
   const out: IndexTarget[] = [];

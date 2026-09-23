@@ -8,6 +8,7 @@ import { sh } from "./proc";
 import { aiTitleForSid, aiTitleOf, findClaudeTranscript, askPromptForSid } from "./logs";
 import { readHead } from "./transcript";
 import { detectPrompt } from "./screen";
+
 const rolloutCache = new Map<string, RolloutMeta>(); // path → meta
 
 let lastRolloutScan = 0;

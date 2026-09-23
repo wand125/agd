@@ -8,17 +8,10 @@ import { rolloutEntries, codexNameFor, historyPrompt, refreshClaudeRunning } fro
 import { configureLogDetection } from "./logs";
 import { startItermHelper } from "./terminal";
 import { loadConfig, PORT, BIND, TOKEN } from "./config";
-import { type Session } from "./types";
 import { remotePing } from "./remote";
 
 // ---------------------------------------------------------------- セッション収集
 export type * from "./types";
-configureLogDetection({ rolloutEntries, codexNameFor, historyPrompt });
-startItermHelper();
-loadConfig();
-
-startIndexer();
-const ASSET_VERSION = assetVersion();
 // 事故防止: localhost 以外に出すのにトークンが無い構成は起動させない。
 // この状態は「到達できる誰でもターミナルを操作できる」ことを意味する。
 if (BIND !== "127.0.0.1" && BIND !== "localhost" && !TOKEN) {
@@ -26,6 +19,13 @@ if (BIND !== "127.0.0.1" && BIND !== "localhost" && !TOKEN) {
   console.error(`例: AGD_TOKEN=$(openssl rand -hex 24) AGD_BIND=${BIND} agd web`);
   process.exit(1);
 }
+
+configureLogDetection({ rolloutEntries, codexNameFor, historyPrompt });
+startItermHelper();
+loadConfig();
+
+startIndexer();
+const ASSET_VERSION = assetVersion();
 
 try {
   Bun.serve(createServer());

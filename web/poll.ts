@@ -13,6 +13,7 @@ import { detectPrompt } from "./screen";
 import { captureScreens, isTtyStalled, tmuxTargetForTty } from "./terminal";
 import { summaryFor, baseKey } from "./index-client";
 import { fireSummaries, fireMacNotify } from "./notify";
+
 export function assetVersion(): string {
   let v = 0;
   for (const f of ["app.js", "i18n.js", "core.js", "mobile.js", "index.html", "m.html"]) {
