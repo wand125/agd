@@ -1,26 +1,13 @@
 // agd web — AI Agent Session Dashboard server (Bun)
 // 実行中の Claude Code / Codex セッションの一覧・ライブ画面・ログ閲覧・入力送信・通知を
 // ブラウザに提供する。起動: bun run server.ts (デフォルト http://localhost:8787)
+import { OSASCRIPT_TIMEOUT_MS, CODEX_SESSIONS, CODEX_INDEX, BUSY_WINDOW_S, CLAUDE_PROJECTS, RECENT_LIMIT, CLAUDE_HISTORY, SCROLLBACK, loadConfig, PORT, USE_TMUX, INDEX_DAYS, getConfig, HOME, POLL_MS, BIND, TOKEN, READONLY, saveConfig } from "./config";
 import { type RolloutMeta, type Session, type GitInfo, type SearchHit, type IndexTarget, type Snapshot, type RemoteSession, type SshAttach, type StatusChange } from "./types";
 import { readdirSync, statSync, existsSync, readFileSync, openSync, readSync, closeSync, mkdirSync } from "fs";
 import { join } from "path";
 import { forEachLineChunk, readHead, readTranscript, truncateEntry } from "./transcript";
 import { detectPrompt, detectAskPrompt, parseTmuxPanes, TMUX_PANE_FORMAT, type PromptInfo, type TmuxPane } from "./screen";
 import { remoteSessions, remoteCapture, remoteSend, remoteKey, remoteClose, remotePing, remoteNew, remoteResume, syncRemoteTranscript, remoteSelectPane, type RemoteHost } from "./remote";
-import { homedir } from "os";
-
-const PORT = Number(process.env.AGD_PORT || 8787);
-const HOME = homedir();
-const CODEX_SESSIONS = join(HOME, ".codex", "sessions");
-const CODEX_INDEX = join(HOME, ".codex", "session_index.jsonl");
-const CLAUDE_PROJECTS = join(HOME, ".claude", "projects");
-const CLAUDE_HISTORY = join(HOME, ".claude", "history.jsonl");
-const POLL_MS = 2500;
-// 端末画面をどこまで遡って取り込むか(行)。AGD_SCROLLBACK で変えられる
-const SCROLLBACK = Number(process.env.AGD_SCROLLBACK || 200);
-const BUSY_WINDOW_S = 20;
-const RECENT_LIMIT = 10;
-const OSASCRIPT_TIMEOUT_MS = 3000;
 
 // ---------------------------------------------------------------- 共通ユーティリティ
 async function runCommand(cmd: string[], input?: string, timeoutMs?: number) {
@@ -824,14 +811,7 @@ async function gitInfo(cwd: string): Promise<GitInfo | null> {
   gitCache.set(cwd, { info, at: Date.now() });
   return info;
 }
-
-// ---------------------------------------------------------------- 設定 + macOS 通知
-const CONFIG_PATH = join(HOME, ".cache", "agd", "config.json");
-let config: { macNotify: boolean; summarize?: boolean; remotes?: RemoteHost[] } =
-  { macNotify: false, summarize: true, remotes: [] };
-try { config = { ...config, ...JSON.parse(readFileSync(CONFIG_PATH, "utf8")) }; } catch {}
-if (!Array.isArray(config.remotes)) config.remotes = [];
-async function saveConfig() { try { await Bun.write(CONFIG_PATH, JSON.stringify(config)); } catch {} }
+loadConfig();
 
 let notifierPath: string | null | undefined; // undefined=未チェック
 async function macNotify(title: string, body: string, tty: string) {
@@ -1076,12 +1056,6 @@ on run argv
     end tell
   end timeout
 end run`;
-
-// ---- tmux 内で起動する ----
-// 素の tty で起動すると外(Neo/iPhone 等)から attach できない。tmux 内なら
-// 切断してもセッションが残り、外出先の端末から attach して続きを触れる。
-// AGD_TMUX=0 で従来どおり素の tty 起動に戻せる。
-const USE_TMUX = !/^(0|false|no)$/i.test(process.env.AGD_TMUX || "");
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 // tmux が実在するか。PATH は当てにならないので tmuxBin() の解決結果で判断する
@@ -1346,11 +1320,6 @@ async function searchLogs(q: string): Promise<SearchHit[]> {
   hits.sort((a, b) => b.mtime - a.mtime);
   return hits;
 }
-
-// ---------------------------------------------------------------- 検索・要約 Worker
-// SQLite/FTS/LLM要約は search-worker.ts(別スレッド)で実行し、メインの
-// イベントループ(HTTP/ポーリング)を決してブロックさせない。
-const INDEX_DAYS = Number(process.env.AGD_INDEX_DAYS || 14);
 function indexTargets(): IndexTarget[] {
   const cutoff = Date.now() - INDEX_DAYS * 86400_000;
   const out: IndexTarget[] = [];
@@ -1440,7 +1409,7 @@ function workerSearch(q: string): Promise<any[] | null> {
 // 要約リクエスト。throttled=true(起動時の埋め合わせ)は10分に1回まで
 const sumAttempted = new Map<string, number>();
 function requestSummary(key: string, force = false, throttled = false) {
-  if (config.summarize === false) return;
+  if (getConfig().summarize === false) return;
   const k = baseKey(key);
   if (throttled && !force && Date.now() - (sumAttempted.get(k) ?? 0) < 10 * 60_000) return;
   sumAttempted.set(k, Date.now());
@@ -1539,7 +1508,7 @@ const remoteCache = new Map<string, { list: RemoteSession[]; at: number }>();
 const REMOTE_POLL_MS = 5000;
 const REMOTE_STALE_MS = 60_000;   // これを超えて更新できないホストは一覧から落とす
 
-function remoteHosts(): RemoteHost[] { return config.remotes ?? []; }
+function remoteHosts(): RemoteHost[] { return getConfig().remotes ?? []; }
 function remoteHostOf(host: string): RemoteHost | undefined {
   return remoteHosts().find(h => h.host === host);
 }
@@ -1737,7 +1706,7 @@ function detectChanges(running: Session[]): StatusChange[] {
 
 // 要約トリガー: busy → idle/waiting の遷移時 + 要約未作成の実行中セッション
 function fireSummaries(changes: StatusChange[], running: Session[]) {
-  if (config.summarize === false) return;
+  if (getConfig().summarize === false) return;
   for (const c of changes)
     if (c.from === "busy" && (c.to === "waiting" || c.to === "idle")) requestSummary(c.key);
   for (const s of running)
@@ -1746,7 +1715,7 @@ function fireSummaries(changes: StatusChange[], running: Session[]) {
 
 // macOS 通知(busy→waiting/idle)
 function fireMacNotify(changes: StatusChange[]) {
-  if (!config.macNotify) return;
+  if (!getConfig().macNotify) return;
   for (const c of changes) {
     if (c.from !== "busy" || (c.to !== "waiting" && c.to !== "idle")) continue;
     const label = c.to === "waiting" ? "入力待ち" : "完了";
@@ -1812,15 +1781,6 @@ async function poll() {
 
 // ---------------------------------------------------------------- HTTP サーバー
 const INDEX_HTML = join(import.meta.dir, "public", "index.html");
-
-// ---- アクセス制御 ----
-// 既定は 127.0.0.1 バインドで到達者＝本人なので認証不要。tailscale serve 等で
-// LAN/tailnet に出す場合のみ AGD_TOKEN を設定する。到達できる者はセッションへ
-// コマンドを送れるため、公開時は多重防御としてトークンを要求する。
-const TOKEN = (process.env.AGD_TOKEN || "").trim();
-const BIND = process.env.AGD_BIND || "127.0.0.1";
-// 送信系を止める。スマホからは監視だけしたい場合に使う
-const READONLY = /^(1|true|yes)$/i.test(process.env.AGD_READONLY || "");
 const COOKIE = "agd_token";
 // 書き込み系(セッションを操作する)API。READONLY ではここを拒否する
 const MUTATING = new Set([
@@ -1981,8 +1941,8 @@ try {
     if (url.pathname === "/api/config") {
       if (req.method === "POST") {
         const body = await req.json();
-        if (typeof body.macNotify === "boolean") config.macNotify = body.macNotify;
-        if (typeof body.summarize === "boolean") config.summarize = body.summarize;
+        if (typeof body.macNotify === "boolean") getConfig().macNotify = body.macNotify;
+        if (typeof body.summarize === "boolean") getConfig().summarize = body.summarize;
         await saveConfig();
       }
       // AGD_PATH_STRIP: 表示上「…」に短縮する共通パスプレフィックス(例: ~/projects)
@@ -1994,7 +1954,7 @@ try {
       // /etc/zprofile を読まず PATH が /usr/bin:/bin:/usr/sbin:/sbin だけになるため、
       // 素の "tmux" では command not found になる(実測)
       return Response.json({
-        ...config, pathStrip, readOnly: READONLY,
+        ...getConfig(), pathStrip, readOnly: READONLY,
         sshHost: await sshHostName(), tmuxBin: tmuxBin(),
       });
     }
@@ -2131,10 +2091,10 @@ try {
         const list = remoteHosts().filter(h => h.host !== host);
         if (!remove) list.push({ host: String(host), label, path });
         else remoteCache.delete(String(host));
-        config.remotes = list;
+        getConfig().remotes = list;
         await saveConfig();
         if (!remove) pollRemotes();
-        return Response.json({ ok: true, remotes: config.remotes });
+        return Response.json({ ok: true, remotes: getConfig().remotes });
       }
     }
     if (req.method === "POST" && url.pathname === "/api/summarize") {
