@@ -1,15 +1,16 @@
 // agd web — AI Agent Session Dashboard server (Bun)
 // 実行中の Claude Code / Codex セッションの一覧・ライブ画面・ログ閲覧・入力送信・通知を
 // ブラウザに提供する。起動: bun run server.ts (デフォルト http://localhost:8787)
+import { startIndexer, requestSummary, hasSummary, baseKey, summaryFor, isWorkerReady, workerSearch, enrichHits, getWorkerProgress } from "./index-client";
 import { rolloutEntries, codexNameFor, historyPrompt, rolloutById, psSnapshot, updateRolloutCache, loadCodexNames, claudeRunning, codexRunning, assignStableKeys, claudeRecent, codexRecent, fixZombieBusy, applyPrompts, gitInfo, refreshClaudeRunning } from "./detect";
-import { configureLogDetection, findClaudeTranscript, claudeNameFor, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
+import { configureLogDetection, findClaudeTranscript, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
 import { startItermHelper, captureScreens, isTtyStalled, tmuxTargetForTty, sshHostName, tmuxBin, sendKeysToTty, sendKeyToTty, openNew, sendToTty, closeTty, focusTty, openRemoteAttach, openResume } from "./terminal";
 import { sh, osascript } from "./proc";
-import { CLAUDE_PROJECTS, loadConfig, PORT, INDEX_DAYS, getConfig, HOME, POLL_MS, BIND, TOKEN, READONLY, saveConfig } from "./config";
-import { type Session, type SearchHit, type IndexTarget, type Snapshot, type RemoteSession, type SshAttach, type StatusChange } from "./types";
+import { loadConfig, PORT, getConfig, HOME, POLL_MS, BIND, TOKEN, READONLY, saveConfig } from "./config";
+import { type Session, type Snapshot, type RemoteSession, type SshAttach, type StatusChange } from "./types";
 import { readdirSync, statSync, existsSync, mkdirSync } from "fs";
 import { join } from "path";
-import { readHead, readTranscript, truncateEntry } from "./transcript";
+import { readTranscript, truncateEntry } from "./transcript";
 import { detectPrompt } from "./screen";
 import { remoteSessions, remoteCapture, remoteSend, remoteKey, remoteClose, remotePing, remoteNew, remoteResume, syncRemoteTranscript, remoteSelectPane, type RemoteHost } from "./remote";
 
@@ -32,119 +33,8 @@ async function macNotify(title: string, body: string, tty: string) {
   }
   console.log(`macos notify: ${title}`);
 }
-function indexTargets(): IndexTarget[] {
-  const cutoff = Date.now() - INDEX_DAYS * 86400_000;
-  const out: IndexTarget[] = [];
-  try {
-    for (const d of readdirSync(CLAUDE_PROJECTS)) {
-      const dir = join(CLAUDE_PROJECTS, d);
-      let fs2: string[] = [];
-      try { fs2 = readdirSync(dir).filter(f => f.endsWith(".jsonl")); } catch { continue; }
-      for (const f of fs2) {
-        try {
-          const st = statSync(join(dir, f));
-          if (st.mtimeMs > cutoff) out.push({ path: join(dir, f), agent: "claude", sid: f.replace(/\.jsonl$/, ""), mtime: st.mtimeMs });
-        } catch {}
-      }
-    }
-  } catch {}
-  for (const m of rolloutEntries())
-    if (m.id && m.mtime * 1000 > cutoff) out.push({ path: m.path, agent: "codex", sid: m.id, mtime: m.mtime * 1000 });
-  return out.sort((a, b) => b.mtime - a.mtime);
-}
 
-const baseKey = (k: string) => k.split("#")[0];
-const summariesMap = new Map<string, string>();
-let workerReady = false;
-let workerProgress = { done: 0, total: 0 };
-const searchPending = new Map<number, (hits: any[] | null) => void>();
-let searchSeq = 0;
-
-// Worker は死にうる(DB の I/O エラー等)。死んだまま放置すると要約・検索が
-// 永久に止まり、postMessage が毎ポーリング例外になるので、自動で作り直す。
-let searchWorker: Worker;
-let workerDeadAt = 0;
-
-function spawnWorker() {
-  const w = new Worker(new URL("./search-worker.ts", import.meta.url).href);
-  w.onmessage = (e: MessageEvent) => {
-    const m = e.data;
-    if (m.type === "ready") { workerReady = true; console.log(`search index ready: ${m.files} files`); }
-    else if (m.type === "progress") workerProgress = { done: m.done, total: m.total };
-    else if (m.type === "summariesAll") { for (const s of m.list) summariesMap.set(s.key, s.text); }
-    else if (m.type === "summary") summariesMap.set(m.key, m.text);
-    else if (m.type === "searchResult") { searchPending.get(m.id)?.(m.hits); searchPending.delete(m.id); }
-    else if (m.type === "log") console.log("worker:", m.msg);
-  };
-  w.onerror = (e: any) => { console.error("worker error:", e?.message ?? e); markWorkerDead(); };
-  const anyW = w as any;
-  if (typeof anyW.addEventListener === "function")
-    anyW.addEventListener("close", () => markWorkerDead());
-  searchWorker = w;
-}
-
-function markWorkerDead() {
-  if (workerDeadAt) return;           // 再起動待ちの間は多重に走らせない
-  workerDeadAt = Date.now();
-  workerReady = false;
-  for (const [id, res] of searchPending) { res(null); searchPending.delete(id); }
-  // 即再起動すると死因(DB破損など)を繰り返すだけなので少し待つ
-  setTimeout(() => {
-    workerDeadAt = 0;
-    console.log("search worker を再起動します");
-    spawnWorker();
-    sendReindex();
-  }, 30_000);
-}
-
-// postMessage が「terminated」で投げたら死亡確定として再起動を仕掛ける
-function workerPost(msg: unknown): boolean {
-  try { searchWorker.postMessage(msg); return true; }
-  catch { markWorkerDead(); return false; }
-}
-
-spawnWorker();
-
-function sendReindex() { workerPost({ type: "reindex", targets: indexTargets() }); }
-setTimeout(sendReindex, 3000);
-setInterval(sendReindex, 5 * 60_000);
-
-function workerSearch(q: string): Promise<any[] | null> {
-  return new Promise(res => {
-    const id = ++searchSeq;
-    searchPending.set(id, res);
-    if (!workerPost({ type: "search", id, q })) { searchPending.delete(id); return res(null); }
-    setTimeout(() => { if (searchPending.delete(id)) res(null); }, 15_000);
-  });
-}
-
-// 要約リクエスト。throttled=true(起動時の埋め合わせ)は10分に1回まで
-const sumAttempted = new Map<string, number>();
-function requestSummary(key: string, force = false, throttled = false) {
-  if (getConfig().summarize === false) return;
-  const k = baseKey(key);
-  if (throttled && !force && Date.now() - (sumAttempted.get(k) ?? 0) < 10 * 60_000) return;
-  sumAttempted.set(k, Date.now());
-  const [agent, sid] = k.split(":") as ["claude" | "codex", string];
-  if (!sid) return;
-  const path = agent === "claude" ? findClaudeTranscript(sid) : rolloutById(sid)?.path;
-  if (path) workerPost({ type: "summarize", key: k, path, agent, force });
-}
-
-// Worker の生ヒットに名前・cwd を付与(メイン側のメタ情報を使う)
-function enrichHits(raw: { path: string; agent: string; sid: string; mtime: number; count: number; snippet: string }[]): SearchHit[] {
-  return raw.map(h => {
-    let cwd = "", name = "";
-    if (h.agent === "claude") {
-      try { cwd = readHead(h.path, 200_000).match(/"cwd":"([^"]+)"/)?.[1] ?? ""; } catch {}
-      name = claudeNameFor(h.sid, h.path);
-    } else {
-      cwd = rolloutById(h.sid)?.cwd ?? "";
-      name = codexNameFor(h.sid, h.path);
-    }
-    return { agent: h.agent, sid: h.sid, name, cwd, mtime: h.mtime, count: h.count, snippet: h.snippet };
-  });
-}
+startIndexer();
 
 // フロント資産の版。更新するとクライアントが自動リロードする。
 // agd.app(WKWebView)は独自キャッシュを持ち手動リロード手段も限られるため、
@@ -287,7 +177,7 @@ function fireSummaries(changes: StatusChange[], running: Session[]) {
   for (const c of changes)
     if (c.from === "busy" && (c.to === "waiting" || c.to === "idle")) requestSummary(c.key);
   for (const s of running)
-    if (!summariesMap.has(baseKey(s.key))) requestSummary(s.key, false, true);
+    if (!hasSummary(baseKey(s.key))) requestSummary(s.key, false, true);
 }
 
 // macOS 通知(busy→waiting/idle)
@@ -327,7 +217,7 @@ async function poll() {
       .map(s => ({
         ...s,
         screen: (s as RemoteSession).screen ?? screens.get(s.tty),
-        summary: summariesMap.get(baseKey(s.key)),
+        summary: summaryFor(baseKey(s.key)),
         stalled: s.tty && isTtyStalled(s.tty) ? true : undefined,
         tmuxTarget: s.tty ? tmuxTargetForTty(s.tty) : undefined,
       }));
@@ -500,12 +390,12 @@ try {
     if (url.pathname === "/api/search") {
       const q = url.searchParams.get("q") ?? "";
       if (q.length < 2) return Response.json({ hits: [] });
-      if (workerReady) {
+      if (isWorkerReady()) {
         const raw = await workerSearch(q);
         if (raw) return Response.json({ hits: enrichHits(raw) });
       }
       // Worker 準備中・タイムアウト時は従来の grep 検索でしのぐ
-      return Response.json({ hits: await searchLogs(q), indexing: workerReady ? undefined : workerProgress });
+      return Response.json({ hits: await searchLogs(q), indexing: isWorkerReady() ? undefined : getWorkerProgress() });
     }
     if (url.pathname === "/api/slash") {
       const agent = url.searchParams.get("agent") ?? "claude";
