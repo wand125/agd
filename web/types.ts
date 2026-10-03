@@ -36,7 +36,8 @@ export type SearchHit = { agent: string; sid: string; name: string; cwd: string;
 export type IndexTarget = { path: string; agent: "claude" | "codex"; sid: string; mtime: number };
 
 // ---------------------------------------------------------------- ポーリング + WebSocket
-export type Snapshot = { sessions: (Session & { screen?: string })[]; at: number };
+// reply: 全画面 TUI で画面に収まらなかった最終応答(web/reply.ts)
+export type Snapshot = { sessions: (Session & { screen?: string; reply?: string })[]; at: number };
 
 // ---------------------------------------------------------------- リモート(ssh + tmux)
 // ssh は往復が読めないためメインのポーリングとは分離し、独立タイマーで

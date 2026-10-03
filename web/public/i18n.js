@@ -89,6 +89,7 @@ const STRINGS = {
     "card.detail": "Open detailed log",
     "card.jump": "Jump to terminal",
     "card.latest": "↓ Latest",
+    "card.replyLabel": "Latest reply (beyond the screen)",
     "card.sendPlaceholder": "⏎ send / ⇧⏎ newline",
     "card.screenUnavailable": "(screen unavailable)",
 
@@ -347,6 +348,7 @@ const STRINGS = {
     "card.detail": "詳細ログを開く",
     "card.jump": "ターミナルへジャンプ",
     "card.latest": "↓ 最新",
+    "card.replyLabel": "最新の応答（画面に収まらない分）",
     "card.sendPlaceholder": "⏎送信 / ⇧⏎改行",
     "card.screenUnavailable": "(画面を取得できません)",
 

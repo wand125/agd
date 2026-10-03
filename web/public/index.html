@@ -180,6 +180,10 @@
   .prompt-bar .btn.cursor-on { border-color: var(--accent); color: var(--accent); }
   /* 複数選択の確定。チェック用の数字ボタンと役割が違うので見た目で分ける */
   .prompt-bar .btn.primary { border-color: var(--accent); background: rgba(31,111,235,.25); color: var(--fg); font-weight: 600; }
+  /* 全画面 TUI で画面に収まらなかった最終応答(サーバーの web/reply.ts が付ける) */
+  .card-reply { flex: none; max-height: 55%; overflow-y: auto; border-top: 1px solid var(--border); padding: 4px 10px 6px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+  .card-reply .reply-label { font-size: 10px; color: #9aa4b2; margin-bottom: 2px; }
+  .card-reply pre.md-code { background: #010409; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; overflow-x: auto; }
   .screen-wrap { position: relative; flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--border); }
   .screen { font-family: "SF Mono", Menlo, monospace; font-size: 11px; line-height: 1.45; background: #010409; color: #b0bac4; padding: 8px 10px; flex: 1; overflow-y: auto; white-space: pre-wrap; word-break: break-all; min-height: 0; }
   .latest-btn { position: absolute; right: 14px; bottom: 10px; display: none; background: rgba(33,38,45,.95); color: var(--accent); border: 1px solid var(--accent); border-radius: 14px; padding: 3px 12px; font-size: 12px; cursor: pointer; z-index: 2; }

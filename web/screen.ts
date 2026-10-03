@@ -19,7 +19,10 @@ export type PromptInfo = {
   extras?: { label: string; keys: string[] }[];
 };
 
-export type TmuxPane = { tty: string; paneId: string; target: string };
+// alt: 代替画面(alternate screen)を使っているペイン。Claude Code の全画面 TUI
+// ("tui": "fullscreen")はここに描くためスクロールバックが残らず、capture-pane で
+// 取れるのはペインの高さ分だけになる
+export type TmuxPane = { tty: string; paneId: string; target: string; alt?: boolean };
 
 // 区切りはタブではなく "|" を使う。
 // tmux はロケール未設定(LANG が無い環境)だとタブを印字不能文字とみなして "_" に
@@ -30,15 +33,17 @@ export type TmuxPane = { tty: string; paneId: string; target: string };
 // セッション」と誤認し、その view にさらに -view を足したものを案内してしまう
 // (実際に work-view-view-view が生成された)。グループ化されている場合は
 // group が元のセッション名になるので、そちらを採用する
-export const TMUX_PANE_FORMAT = "#{pane_tty}|#{pane_id}|#{?session_group,#{session_group},#{session_name}}:#{window_index}.#{pane_index}";
+export const TMUX_PANE_FORMAT = "#{pane_tty}|#{pane_id}|#{?session_group,#{session_group},#{session_name}}:#{window_index}.#{pane_index}|#{alternate_on}";
 
 export function parseTmuxPanes(out: string): TmuxPane[] {
   return out.trim().split("\n").filter(Boolean).flatMap(l => {
-    const [tty, paneId, target] = l.split("|");
+    const [tty, paneId, target, alt] = l.split("|");
     // pane_id が無い行は形式が壊れている(ロケール由来のタブ置換など)。
     // 黙って壊れた行を通すと tty 照合が全滅するので落とす
     if (!tty || !paneId) return [];
-    return [{ tty: tty.replace("/dev/", ""), paneId, target: target ?? "" }];
+    const pane: TmuxPane = { tty: tty.replace("/dev/", ""), paneId, target: target ?? "" };
+    if (alt === "1") pane.alt = true;
+    return [pane];
   });
 }
 

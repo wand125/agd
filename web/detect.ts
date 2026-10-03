@@ -220,6 +220,7 @@ async function refreshClaudeRunningInner(): Promise<void> {
   // ps に出てこない pid は既に死んでいる。claude agents の情報が古い場合に
   // 「実行中なのに tty も画面も無い」カードが残り続けるのを防ぐ
   const alive = arr.filter(a => ttyByPid.has(a.pid));
+  const liveCwd = await liveCwdForMissing(alive);
   const list = alive.map(a => {
     let status: string = a.status ?? "idle";
     if (/wait|input|need/i.test(status)) status = "waiting";
@@ -230,7 +231,7 @@ async function refreshClaudeRunningInner(): Promise<void> {
       name: a.name || a.sessionId,
       // Claude アプリ側の表示名(ai-title)。識別名と併記する
       title: aiTitleForSid(a.sessionId),
-      cwd: a.cwd,
+      cwd: liveCwd.get(a.pid) ?? a.cwd,
       status,
       running: true,
       tty: ttyByPid.get(a.pid) ?? "",
@@ -239,6 +240,32 @@ async function refreshClaudeRunningInner(): Promise<void> {
     };
   });
   lastClaudeRunning = { at: Date.now(), list };
+}
+
+// claude agents の cwd は起動時の登録値のまま更新されない。起動後にプロジェクトの
+// ディレクトリを移動すると存在しないパスを返し続け、そのカードからの複製起動が
+// invalid cwd で失敗していた(2026-10-03、01_Nazo/02_Puzzle への移動後に5件)。
+// プロセス自身の cwd は移動に追従するので、登録値が存在しないときだけ lsof で引き直す
+const claudeLiveCwdCache = new Map<number, string>();
+async function liveCwdForMissing(agents: any[]): Promise<Map<number, string>> {
+  const missing = agents.filter(a => a.cwd && !existsSync(a.cwd));
+  const alivePids = new Set(agents.map(a => a.pid));
+  for (const pid of claudeLiveCwdCache.keys()) if (!alivePids.has(pid)) claudeLiveCwdCache.delete(pid);
+  const todo = missing.filter(a => !claudeLiveCwdCache.has(a.pid)).map(a => a.pid);
+  if (todo.length) {
+    const out = await sh(["lsof", "-a", "-p", todo.join(","), "-d", "cwd", "-Fpn"]);
+    let pid = 0;
+    for (const l of out.split("\n")) {
+      if (l.startsWith("p")) pid = Number(l.slice(1));
+      else if (l.startsWith("n") && pid) claudeLiveCwdCache.set(pid, l.slice(1));
+    }
+  }
+  const res = new Map<number, string>();
+  for (const a of missing) {
+    const c = claudeLiveCwdCache.get(a.pid);
+    if (c && existsSync(c)) res.set(a.pid, c);
+  }
+  return res;
 }
 
 // `ps -axo` は全プロセスを舐めるため、常駐が多い環境では 1 回 0.3〜0.8 秒かかる

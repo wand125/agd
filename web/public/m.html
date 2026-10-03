@@ -153,6 +153,13 @@
   #dtabs div.on { color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
   #dbody { flex: 1; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch;
            min-height: 0; min-width: 0; width: 100%; }
+  /* 全画面 TUI で画面に収まらなかった最終応答(サーバーの web/reply.ts が付ける)。
+     端末画面と違い折り返して読ませる */
+  #dreply { padding: 8px 12px 10px; font-size: 13px; line-height: 1.55; white-space: pre-wrap;
+            word-break: break-word; border-bottom: 1px solid var(--border); }
+  #dreply .reply-label { font-size: 11px; color: #9aa4b2; margin-bottom: 4px; }
+  #dreply pre.md-code { background: #010409; border: 1px solid var(--border); border-radius: 6px;
+                        padding: 6px 8px; overflow-x: auto; white-space: pre; }
   /* 端末画面は横スクロールで原寸を保つ(折り返すと桁が崩れて読めない) */
   #dscreen { font-family: "SF Mono", Menlo, monospace; font-size: 10.5px; line-height: 1.4;
              background: #010409; color: #b0bac4; padding: 10px; white-space: pre;
@@ -375,6 +382,7 @@
     <div data-t="log" data-i18n="m.tab.log">Log</div>
   </div>
   <div id="dbody">
+    <div id="dreply" style="display:none"></div>
     <div id="dscreen"></div>
     <div id="dlog" style="display:none"></div>
   </div>

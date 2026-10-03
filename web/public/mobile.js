@@ -509,6 +509,18 @@ function atBottom(margin = 60) {
 }
 function toBottom() { const b = $("dbody"); b.scrollTop = b.scrollHeight; }
 
+// 全画面 TUI の溢れた最終応答。画面タブのときだけ出し、内容が変わったときだけ描き直す
+function paintReply(reply) {
+  const box = $("dreply");
+  const raw = reply ?? "";
+  box.style.display = raw && dTab === "screen" ? "" : "none";
+  if (box.dataset.raw === raw) return;
+  box.dataset.raw = raw;
+  box.innerHTML = raw
+    ? `<div class="reply-label">${esc(t("card.replyLabel"))}</div>${renderMarkdown(maskText(raw))}`
+    : "";
+}
+
 function paintDetail(s, force = false) {
   const stick = force || atBottom();
   // 入力待ちのときは ⏎ の意味が変わる(空欄なら「送信」ではなく「選択の確定」)。
@@ -517,6 +529,7 @@ function paintDetail(s, force = false) {
   const ph = s.status === "waiting" ? "m.sendPhWaiting" : "m.sendPh";
   $("dinput").dataset.i18nPh = ph;
   $("dinput").placeholder = t(ph);
+  paintReply(s.reply);
   if (setScreen($("dscreen"), s.screen ?? t("m.screenUnavailable")) && stick) toBottom();
   if (force) toBottom();
   // 入力待ちなら応答ボタンを出す
@@ -598,6 +611,7 @@ function setTab(tab, force = false) {
   dTab = tab;
   document.querySelectorAll("#dtabs div").forEach(d => d.classList.toggle("on", d.dataset.t === tab));
   $("dscreen").style.display = tab === "screen" ? "" : "none";
+  $("dreply").style.display = tab === "screen" && $("dreply").dataset.raw ? "" : "none";
   $("dlog").style.display = tab === "log" ? "" : "none";
   const s = sessionOf(openKey);
   if (tab === "log" && s) loadLog(s, force);

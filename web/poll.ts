@@ -10,7 +10,8 @@ import { type RemoteHost, remoteSessions, remoteCapture } from "./remote";
 import { getConfig, POLL_MS } from "./config";
 import { psSnapshot, updateRolloutCache, loadCodexNames, claudeRunning, codexRunning, assignStableKeys, claudeRecent, codexRecent, fixZombieBusy, applyPrompts, gitInfo } from "./detect";
 import { detectPrompt } from "./screen";
-import { captureScreens, isTtyStalled, tmuxTargetForTty } from "./terminal";
+import { captureScreens, isTtyStalled, tmuxTargetForTty, isAltScreenTty } from "./terminal";
+import { fullscreenReply, pruneReplyCache } from "./reply";
 import { summaryFor, baseKey } from "./index-client";
 import { fireSummaries, fireMacNotify } from "./notify";
 
@@ -185,7 +186,11 @@ export async function poll() {
         summary: summaryFor(baseKey(s.key)),
         stalled: s.tty && isTtyStalled(s.tty) ? true : undefined,
         tmuxTarget: s.tty ? tmuxTargetForTty(s.tty) : undefined,
+        // 全画面 TUI は画面の高さ分しか取れないので、溢れた最終応答を添える
+        reply: s.agent === "claude" && s.tty && !s.remote && isAltScreenTty(s.tty)
+          ? fullscreenReply(s.sid, screens.get(s.tty)) : undefined,
       }));
+    pruneReplyCache(runningSids);
     // キーはカードの同一性そのもの。重複すると選択が複数行に出るなど表示が壊れるため、
     // 最後に必ず一意化する(リモートは pid を持たず assignStableKeys の対象外)
     {

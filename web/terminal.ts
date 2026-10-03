@@ -246,6 +246,8 @@ export async function captureScreens(ttys: string[]): Promise<Map<string, string
   const panes = await tmuxPanes();
   const paneByTty = new Map(panes.map(p => [p.tty, p]));
   tmuxTargetByTty.clear();
+  altScreenTtys.clear();
+  for (const p of panes) if (p.alt) altScreenTtys.add(p.tty);
   // target は "work:3.0" 形式のまま保持する。セッション名だけだと attach 後に
   // 「最後に見ていたウィンドウ」が開いてしまい、目的のペインに着かない
   for (const p of panes) if (p.target) tmuxTargetByTty.set(p.tty, p.target);
@@ -607,3 +609,6 @@ export async function openRemoteAttach(h: RemoteHost, tmuxSession: string): Prom
 }
 
 export function tmuxTargetForTty(tty: string) { return tmuxTargetByTty.get(tty); }
+// 代替画面で動いている tmux ペインの tty(captureScreens のたびに更新)
+const altScreenTtys = new Set<string>();
+export function isAltScreenTty(tty: string) { return altScreenTtys.has(tty); }

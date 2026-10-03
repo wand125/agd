@@ -157,6 +157,19 @@ export function readTranscript(path: string, agent: "claude" | "codex"): LogEntr
   return c.entries;
 }
 
+// 直近のターンの最終応答(末尾に連続する assistant テキスト)。最後がツール呼び出しや
+// ユーザー発言なら応答はまだ無いので undefined
+export function lastAssistantReply(entries: LogEntry[]): string | undefined {
+  const parts: string[] = [];
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!;
+    if (e.role === "thinking") continue;
+    if (e.role !== "assistant") break;
+    parts.unshift(e.text);
+  }
+  return parts.length ? parts.join("\n\n") : undefined;
+}
+
 export const TRUNCATE_AT = 4000;
 export function truncateEntry(e: LogEntry): LogEntry & { truncated?: boolean } {
   if (e.text.length <= TRUNCATE_AT) return e;

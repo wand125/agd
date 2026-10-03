@@ -288,6 +288,7 @@ function renderGrid() {
     sum.title = maskText(s.summary ?? "");
     sum.style.display = s.summary ? "" : "none";
     renderPromptBar(el.querySelector(".prompt-bar"), s);
+    renderCardReply(el.querySelector(".card-reply"), s.reply);
     const scr = el.querySelector(".screen");
     if (setScreen(scr, s.screen ?? t("card.screenUnavailable"))) {
       if (!screenScrolled.has(s.key)) scr.scrollTop = scr.scrollHeight;
@@ -297,6 +298,18 @@ function renderGrid() {
   for (const [key, el] of existing) if (!seen.has(key)) el.remove();
   $("empty").style.display = filtered.length ? "none" : "";
   updateKbdSelection();
+}
+
+// 全画面 TUI の溢れた最終応答。内容が変わったときだけ描き直し、読んでいる位置を保つ
+function renderCardReply(box, reply) {
+  const raw = reply ?? "";
+  if (box.dataset.raw === raw) return;
+  box.dataset.raw = raw;
+  box.style.display = raw ? "" : "none";
+  box.innerHTML = raw
+    ? `<div class="reply-label">${esc(t("card.replyLabel"))}</div>${renderMarkdown(maskText(raw))}`
+    : "";
+  box.scrollTop = 0;
 }
 
 function buildCard(key) {
@@ -323,6 +336,7 @@ function buildCard(key) {
     </div>
     <div class="card-summary" style="display:none"></div>
     <div class="prompt-bar" style="display:none"></div>
+    <div class="card-reply" style="display:none"></div>
     <div class="screen-wrap">
       <div class="screen"></div>
       <button class="latest-btn">${t("card.latest")}</button>
