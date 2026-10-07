@@ -58,6 +58,28 @@ describe("detectPrompt", () => {
     expect(p?.cursorIndex).toBe(0);
   });
 
+  test("プレビュー付きの AskUserQuestion(末尾が空行で埋まる)でも検出する", () => {
+    const screen = [
+      "│ 署名をどうしますか？",
+      "",
+      "  1. ②に対応させて投稿            ┌──────────────────┐",
+      "     (Recommended)                │ 📋 タスク状況の共有 │",
+      "  2. ①のまま投稿                  └──────────────────┘",
+      "❯ 3. 本文を見てから決める",
+      "                                  Notes: press n to add notes",
+      "",
+      "────────────────────────────",
+      "  Chat about this",
+      "",
+      "Enter to select · ↑/↓ to navigate · n to add notes · Esc to cancel",
+      ...Array(16).fill(""),
+    ].join("\n");
+    const p = detectPrompt(screen);
+    expect(p?.kind).toBe("numbered");
+    expect(p?.options.map(o => o.label)).toEqual(["②に対応させて投稿", "①のまま投稿", "本文を見てから決める"]);
+    expect(p?.cursorIndex).toBe(2);
+  });
+
   test("カーソルが2番目にあれば cursorIndex に反映される", () => {
     const screen = ["Pick one?", "   1. A", " ❯ 2. B"].join("\n");
     expect(detectPrompt(screen)?.cursorIndex).toBe(1);
@@ -425,5 +447,33 @@ describe("選択肢の途中にある Submit", () => {
   test("チェックが1つ以下なら複数選択にしない", () => {
     expect(detectPrompt(["選ぶ?", "❯ 1. [✔] A", "  2. 普通"].join("\n"))?.multiSelect).toBeUndefined();
     expect(detectPrompt(["選ぶ?", "❯ 1. はい", "  2. いいえ"].join("\n"))?.multiSelect).toBeUndefined();
+  });
+});
+
+describe("MCP サーバー承認", () => {
+  const screen = `
+  2 new MCP servers found in this project
+  Select any you wish to enable.
+  MCP servers may execute code or access system resources. All tool calls require approval. Learn more in the
+  documentation.
+  ❯ [✔] gmail
+    [ ] discord
+       Enable selected
+  Space to select · Esc to reject all
+`;
+  test("説明文を含めず、チェック項目と確定行をフォームとして拾う", () => {
+    const prompt = detectPrompt(screen);
+    expect(prompt?.kind).toBe("form");
+    expect(prompt?.cursorIndex).toBe(0);
+    expect(prompt?.options.map(o => o.label)).toEqual(["[✔] gmail", "[ ] discord", "Enable selected"]);
+  });
+  test("カーソルが確定行にあっても位置を保つ", () => {
+    const prompt = detectPrompt(screen.replace("❯ [✔]", "  [✔]").replace("       Enable", "  ❯    Enable"));
+    expect(prompt?.kind).toBe("form");
+    expect(prompt?.cursorIndex).toBe(2);
+  });
+  test("サーバーが1つでも拾う", () => {
+    expect(detectPrompt(screen.replace("    [ ] discord\n", ""))?.options.map(o => o.label))
+      .toEqual(["[✔] gmail", "Enable selected"]);
   });
 });

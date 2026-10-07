@@ -1,29 +1,15 @@
 // 検索・要約 Worker との通信、要求の待ち合わせと再起動を管理する。
 // Worker と再索引タイマーは startIndexer の明示呼び出しで開始する。
 import { type IndexTarget, type SearchHit } from "./types";
-import { INDEX_DAYS, CLAUDE_PROJECTS, getConfig } from "./config";
-import { readdirSync, statSync } from "fs";
-import { join } from "path";
+import { INDEX_DAYS, getConfig } from "./config";
 import { rolloutEntries, rolloutById, codexNameFor } from "./detect";
-import { findClaudeTranscript, claudeNameFor } from "./logs";
+import { claudeTranscripts, claudeAccountOf, findClaudeTranscript, claudeNameFor } from "./logs";
 import { readHead } from "./transcript";
 
 function indexTargets(): IndexTarget[] {
   const cutoff = Date.now() - INDEX_DAYS * 86400_000;
-  const out: IndexTarget[] = [];
-  try {
-    for (const d of readdirSync(CLAUDE_PROJECTS)) {
-      const dir = join(CLAUDE_PROJECTS, d);
-      let fs2: string[] = [];
-      try { fs2 = readdirSync(dir).filter(f => f.endsWith(".jsonl")); } catch { continue; }
-      for (const f of fs2) {
-        try {
-          const st = statSync(join(dir, f));
-          if (st.mtimeMs > cutoff) out.push({ path: join(dir, f), agent: "claude", sid: f.replace(/\.jsonl$/, ""), mtime: st.mtimeMs });
-        } catch {}
-      }
-    }
-  } catch {}
+  const out: IndexTarget[] = claudeTranscripts().filter(f => f.mtime > cutoff)
+    .map(f => ({ ...f, agent: "claude" }));
   for (const m of rolloutEntries())
     if (m.id && m.mtime * 1000 > cutoff) out.push({ path: m.path, agent: "codex", sid: m.id, mtime: m.mtime * 1000 });
   return out.sort((a, b) => b.mtime - a.mtime);
@@ -102,6 +88,7 @@ const sumAttempted = new Map<string, number>();
 export function requestSummary(key: string, force = false, throttled = false) {
   if (getConfig().summarize === false) return;
   const k = baseKey(key);
+  if (/^(claude|codex):pid:/.test(k)) return;
   if (throttled && !force && Date.now() - (sumAttempted.get(k) ?? 0) < 10 * 60_000) return;
   sumAttempted.set(k, Date.now());
   const [agent, sid] = k.split(":") as ["claude" | "codex", string];
@@ -121,7 +108,7 @@ export function enrichHits(raw: { path: string; agent: string; sid: string; mtim
       cwd = rolloutById(h.sid)?.cwd ?? "";
       name = codexNameFor(h.sid, h.path);
     }
-    return { agent: h.agent, sid: h.sid, name, cwd, mtime: h.mtime, count: h.count, snippet: h.snippet };
+    return { account: h.agent === "claude" ? claudeAccountOf(h.sid) : undefined, agent: h.agent, sid: h.sid, name, cwd, mtime: h.mtime, count: h.count, snippet: h.snippet };
   });
 }
 

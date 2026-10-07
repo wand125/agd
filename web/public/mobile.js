@@ -95,7 +95,7 @@ function renderList() {
       <div class="body">
         <div class="line1">
           <span class="proj" style="background:${projColor(s.cwd)}">${esc(projName(s.cwd))}</span>
-          <span class="name">${esc(maskText(s.name))}</span>
+          ${accountTag(s)}<span class="name">${esc(maskText(s.name))}</span>
           ${host}${pinned.includes(s.key) ? '<span class="pin-mark">📌</span>' : ""}<span class="age">${fmtAge(s.ageS)}</span>
         </div>
         ${s.title ? `<div class="ai-title">${esc(maskText(s.title))}</div>` : ""}
@@ -270,11 +270,11 @@ function openSheet(key) {
   const s = sessionOf(key);
   if (!s) return;
   sheetKey = key;
-  $("sheet-title").textContent = `${projName(s.cwd)} · ${s.agent}`;
+  $("sheet-title").textContent = `${projName(s.cwd)} · ${s.agent}${accountSuffix(s)}`;
   // 停止中のセッションに「複製」「終了」を出しても意味が無い(どちらも
   // 実行中のプロセスが前提)。状態に応じて出し分ける
   const running = !!s.running;
-  $("sheet-resume").style.display = running ? "none" : "";
+  $("sheet-resume").style.display = running || !s.sid ? "none" : "";
   $("sheet-dup").style.display = running && s.sid ? "" : "none";
   $("sheet-kill").style.display = running ? "" : "none";
   resetKill();                 // 前回の確認待ちを持ち越さない
@@ -291,14 +291,14 @@ $("sheet-cancel").onclick = closeSheet;
 // 複製: 会話を引き継いで別セッションとして分岐する(PC版の Ctrl+C と同じ)
 async function launchFrom(key, dup) {
   const s = sessionOf(key);
-  if (!s?.cwd) { toastError(t("m.launchFailed")); return; }
+  if (!s?.sid || !s?.cwd) { toastError(t("m.launchFailed")); return; }
   closeSheet();
   let r;
   try {
     // リモートのセッションはそのホスト側で fork/起動する(cwd は母艦に存在しない)
     const cardKey = s.remote ? s.key : "";
-    if (dup && s.sid) r = await api("/api/resume", { agent: s.agent, sid: s.sid, cwd: s.cwd, fork: true, cardKey });
-    else r = await api("/api/new", { agent: s.agent, cwd: s.cwd, cardKey });
+    if (dup && s.sid) r = await api("/api/resume", { agent: s.agent, sid: s.sid, cwd: s.cwd, account: s.account, fork: true, cardKey });
+    else r = await api("/api/new", { agent: s.agent, cwd: s.cwd, account: s.account, cardKey });
   } catch { toastError(t("m.launchFailed")); return; }
   // 端末を開けなかった場合はサーバーが error を返す(result は無い)
   toast(!r?.error && (r.result || "").startsWith("ok")
@@ -314,7 +314,7 @@ $("sheet-resume").onclick = async () => {
   let r;
   try {
     r = await api("/api/resume", {
-      agent: s.agent, sid: s.sid, cwd: s.cwd,
+      agent: s.agent, sid: s.sid, cwd: s.cwd, account: s.account,
       cardKey: s.remote ? s.key : "",   // リモートはそのホスト側で再開する
     });
   } catch { toastError(t("m.launchFailed")); return; }
@@ -331,12 +331,15 @@ $("sheet-dup").onclick = () => launchFrom(sheetKey, true);
 // エージェントは上部の chip で claude ⇄ codex を切り替える(PC版と同じ考え方)
 let newTab = "tree";
 let newAgent = "claude";
+let newAccount = "main";
 let newProjects = [];
 let treeDir = "";        // ツリーでいま開いているディレクトリ(空=ホーム)
 let treeKids = [];
 let treeHome = "";
 
 function openNewSheet() {
+  const selected = sessionOf(openKey);
+  newAccount = selected?.agent === "claude" && !selected.remote ? selected.account || "main" : "main";
   $("new-bg").classList.add("on");
   paintNewAgent();
   renderNewList();
@@ -398,7 +401,17 @@ $("btn-new").onclick = openNewSheet;
 $("new-close").onclick = closeNewSheet;
 $("new-bg").onclick = (e) => { if (e.target === $("new-bg")) closeNewSheet(); };
 // トグルの見た目を現在値に合わせる(textContent を書き換えると中の2択が消える)
+function paintNewAccount() {
+  $("new-account").hidden = !agd.multiAccount || newAgent !== "claude";
+  $("new-account").textContent = newAccount;
+}
+$("new-account").onclick = () => {
+  const accounts = agd.accounts || ["main"];
+  newAccount = accounts[(accounts.indexOf(newAccount) + 1) % accounts.length];
+  paintNewAccount();
+};
 function paintNewAgent() {
+  paintNewAccount();
   $("new-agent").querySelectorAll(".opt")
     .forEach(o => o.classList.toggle("on", o.dataset.agent === newAgent));
 }
@@ -427,7 +440,7 @@ $("new-list").onclick = async (e) => {
   const cwd = it.dataset.cwd;
   closeNewSheet();
   try {
-    const r = await api("/api/new", { agent: newAgent, cwd });
+    const r = await api("/api/new", { agent: newAgent, cwd, account: newAccount });
     // 端末が開けないと result ではなく error が返る。成功として扱わない
     toast(r?.error ? t("m.launchFailed") : t("m.launched", { name: projName(cwd) }));
   } catch {
@@ -474,7 +487,7 @@ async function openDetail(key) {
   document.body.classList.add("detail-open");   // 背後の一覧を奥へ引く
   $("dtitle").innerHTML = esc(maskText(s.name))
     + (s.title ? ` <span class="ai-title">${esc(maskText(s.title))}</span>` : "");
-  $("dmeta").textContent = `${shortCwd(s.cwd)} · ${s.status}`;
+  $("dmeta").textContent = `${shortCwd(s.cwd)} · ${s.status}${accountSuffix(s)}`;
   $("dinput").value = drafts[key] ?? "";      // 書きかけを復元
   $("ddot").className = `dot ${s.status}`;
   setTab("screen", true);
@@ -608,6 +621,7 @@ $("dpa").onclick = (e) => {
 
 $("dtabs").onclick = (e) => { const d = e.target.closest("[data-t]"); if (d) setTab(d.dataset.t); };
 function setTab(tab, force = false) {
+  if (tab === "log" && !sessionOf(openKey)?.sid) return;
   dTab = tab;
   document.querySelectorAll("#dtabs div").forEach(d => d.classList.toggle("on", d.dataset.t === tab));
   $("dscreen").style.display = tab === "screen" ? "" : "none";

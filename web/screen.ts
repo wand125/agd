@@ -68,7 +68,13 @@ export function detectPrompt(screen: string | undefined): PromptInfo | null {
   // 横に並んだ別パネル(ノート欄など)が同じ行に混ざる。│ を空白に潰すだけだと
   // 右側のパネルの文章がそのまま選択肢ラベルに流れ込むため、最初の縦罫線より
   // 右は切り捨てる。ただし行頭の枠線は本文の左端なので対象外
-  const lines = plain.split("\n").slice(-18).map(l => {
+  // AskUserQuestion のプレビュー付き(横に本文の箱が並ぶ)画面では、選択肢の下に
+  // 箱・Notes・操作ヒントが続き、さらに tmux の画面末尾は空行で埋まる。選択肢が
+  // 末尾 18 行の外に出て検出できなかった(2026-10-06 実測: 55 行中、選択肢は 31〜34 行目)。
+  // 末尾の空行を落としてから、少し広めに見る
+  const allLines = plain.split("\n");
+  while (allLines.length && !allLines[allLines.length - 1]!.trim()) allLines.pop();
+  const lines = allLines.slice(-30).map(l => {
     const cut = l.replace(/^\s*[│┃]/, m => " ".repeat(m.length)).search(/[│┃╭╮╰╯┌┐└┘]/);
     return (cut > 0 ? l.slice(0, cut) : l).replace(/[│┃]/g, " ").trimEnd();
   });
@@ -243,9 +249,9 @@ export function detectAskPrompt(lines: string[], screenHint?: string[]): PromptI
 
 // 設定フォームの行を拾う。ウィジェットの形でしか判定しない(ラベル文字列に
 // 依存すると英語版以外や文言変更で黙って壊れるため)
-const FORM_WIDGET = /(◀\s*.+?\s*▶|\[[ xX✔✓*]\])\s*$/;
+const FORM_WIDGET = /(◀\s*.+?\s*▶|\[[ xX✔✓*]\])\s*$|^\[[ xX✔✓*]\]\s+\S/;
 // 確定ボタン。カーソルを合わせて Enter を押す行で、ウィジェットを持たない
-const FORM_SUBMIT = /^(Continue|Confirm|Done|OK|Save|Submit|続ける|確定|完了|保存)$/i;
+const FORM_SUBMIT = /^(Continue|Confirm|Done|OK|Save|Submit|Enable selected|続ける|確定|完了|保存)$/i;
 
 function detectForm(lines: string[]): PromptInfo | null {
   const strip = (l: string) => (l ?? "").replace(CURSOR_HEAD_REQ, "").trim();
@@ -259,7 +265,11 @@ function detectForm(lines: string[]): PromptInfo | null {
   });
   // ウィジェット行が2つ以上、かつ確定ボタンがある場合だけフォームと見なす。
   // 片方でも欠けると、単なる文章や表を誤検出しかねない
-  if (rows.length < 2 || submit < 0) return null;
+  // MCP 承認はサーバーが1つだけでも表示される。先頭のチェックとカーソルを確認する。
+  const mcp = submit >= 0 && /^Enable selected$/i.test(strip(lines[submit]!));
+  if (rows.length < (mcp ? 1 : 2) || submit < 0) return null;
+  if (mcp && (!rows.every(r => /^\[[ xX✔✓*]\]\s+/.test(r.label)) ||
+    ![...rows.map(r => r.line), submit].some(i => CURSOR_LINE.test(lines[i]!)))) return null;
   rows.push({ key: `form:${rows.length}`, label: strip(lines[submit]!).slice(0, 70), line: submit });
   // カーソルは項目行にも確定ボタン行にも乗りうる。フォーム全体の見出しにも "❯"
   // が付くことがあるので、行番号ではなく「フォームの行のうちカーソル付きのもの」を探す

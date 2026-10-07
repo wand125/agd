@@ -4,7 +4,7 @@
 import { join } from "path";
 import { TOKEN, PORT, BIND, READONLY, getConfig, saveConfig, HOME } from "./config";
 import { getSnapshot, remoteOf, remoteHostBySid, remoteHosts, remoteCacheFor, REMOTE_STALE_MS, deleteRemoteCache, pollRemotes, remoteCacheList, localTtyForRemote, remoteHostOf, addWsClient, assetVersion, removeWsClient } from "./poll";
-import { findClaudeTranscript, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
+import { claudeAccountOf, findClaudeTranscript, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
 import { rolloutById } from "./detect";
 import { existsSync, statSync, mkdirSync, readdirSync } from "fs";
 import { isWorkerReady, workerSearch, enrichHits, getWorkerProgress, requestSummary } from "./index-client";
@@ -201,7 +201,7 @@ export function createServer(): Bun.Serve.Options<undefined> {
       return Response.json({ result: r });
     }
     if (req.method === "POST" && url.pathname === "/api/new") {
-      const { agent, cwd, create, cardKey } = await req.json();
+      const { agent, cwd, create, cardKey, account } = await req.json();
       const abs = String(cwd ?? "").replace(/^~(?=\/|$)/, HOME);
       if (!abs.startsWith("/")) return Response.json({ error: "invalid cwd" }, { status: 400 });
       // リモートセッションの複製は、そのホスト側で起こす。
@@ -219,7 +219,8 @@ export function createServer(): Bun.Serve.Options<undefined> {
           return Response.json({ error: "mkdir failed: " + (e?.message ?? e) }, { status: 400 });
         }
       }
-      const r = await openNew(agent === "codex" ? "codex" : "claude", abs);
+      const card = getSnapshot().sessions.find(s => s.key === cardKey && s.agent === "claude");
+      const r = await openNew(agent === "codex" ? "codex" : "claude", abs, account ?? card?.account ?? "main");
       // 起動できなかったときは error として返す。UI 側は result しか見ないと
       // 失敗を成功として扱ってしまう
       if (r.startsWith("error")) return Response.json({ error: r.replace(/^error:\s*/, "") }, { status: 500 });
@@ -228,6 +229,7 @@ export function createServer(): Bun.Serve.Options<undefined> {
     if (url.pathname === "/api/transcript") {
       const agent = url.searchParams.get("agent") ?? "";
       const sid = url.searchParams.get("sid") ?? "";
+      if (!sid) return Response.json({ error: "sid required" }, { status: 400 });
       const limit = Number(url.searchParams.get("limit") ?? 300);
       const sub = url.searchParams.get("sub");
       // リモートセッションはログもリモート側にしかないので取り寄せる
@@ -257,7 +259,7 @@ export function createServer(): Bun.Serve.Options<undefined> {
     if (url.pathname === "/api/subagents") {
       const agent = url.searchParams.get("agent") ?? "";
       const sid = url.searchParams.get("sid") ?? "";
-      if (agent !== "claude") return Response.json({ subagents: [] });
+      if (agent !== "claude" || !sid) return Response.json({ subagents: [] });
       return Response.json({ subagents: listSubagents(sid) });
     }
     if (url.pathname === "/api/dirs") {
@@ -327,6 +329,8 @@ export function createServer(): Bun.Serve.Options<undefined> {
     if (req.method === "POST" && url.pathname === "/api/summarize") {
       const { key } = await req.json();
       if (!key) return Response.json({ error: "key required" }, { status: 400 });
+      if (/^(claude|codex):pid:/.test(String(key)) || getSnapshot().sessions.some(s => s.key === key && !s.sid))
+        return Response.json({ error: "sid required" }, { status: 400 });
       requestSummary(String(key), true);
       return Response.json({ result: "queued" });
     }
@@ -384,7 +388,8 @@ export function createServer(): Bun.Serve.Options<undefined> {
       return Response.json({ result: await openRemoteAttach(h, String(tmuxSession)) });
     }
     if (req.method === "POST" && url.pathname === "/api/resume") {
-      const { agent, sid, cwd, fork, cardKey } = await req.json();
+      const { agent, sid, cwd, fork, cardKey, account } = await req.json();
+      if (!sid) return Response.json({ error: "sid required" }, { status: 400 });
       // 実行中セッションの複製はクライアント指定に関わらず必ず fork する
       // (素の resume だと同一トランスクリプトに追記されログが交錯するため)
       const isRunning = getSnapshot().sessions.some(s => s.running && s.sid === sid)
@@ -398,7 +403,9 @@ export function createServer(): Bun.Serve.Options<undefined> {
         if (rr.startsWith("error")) return Response.json({ error: rr.replace(/^error:\s*/, "") }, { status: 400 });
         return Response.json({ result: rr });
       }
-      const r = await openResume(agent, sid, cwd, !!fork || isRunning);
+      const resolvedAccount = account ?? getSnapshot().sessions.find(s => s.agent === "claude" && !s.remote && s.sid === sid)?.account
+        ?? (agent === "claude" ? claudeAccountOf(sid) : undefined);
+      const r = await openResume(agent, sid, cwd, !!fork || isRunning, resolvedAccount);
       if (r.startsWith("error")) return Response.json({ error: r.replace(/^error:\s*/, "") }, { status: 500 });
       return Response.json({ result: r });
     }

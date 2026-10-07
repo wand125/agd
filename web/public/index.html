@@ -152,6 +152,10 @@
   .status-resumable .dot { background: var(--resumable); }
   @keyframes pulse { 50% { opacity: .4; } }
   @keyframes blink { 50% { opacity: .2; } }
+  .account-tag { font-size: 10px; color: var(--dim); flex: none; }
+  .new-input-row { display: flex; gap: 8px; }
+  .new-input-row input { min-width: 0; flex: 1; }
+  #new-account { font-size: 10px; color: var(--dim); background: transparent; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
   .agent-tag { font-size: 10px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--border); color: var(--dim); flex: none; }
   .proj-tag { font-size: 10px; padding: 1px 7px; border-radius: 10px; flex: none; cursor: pointer; color: #0d1117; font-weight: 600; }
   .card-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
@@ -485,7 +489,10 @@
         <div class="ntab on" data-tab="proj" data-i18n="m.new.tabProj">Recent</div>
         <div class="ntab" data-tab="tree" data-i18n="m.new.tabTree">Browse</div>
       </div>
-      <input id="new-cwd" data-i18n-ph="new.placeholder" placeholder="Search a project, or type an absolute path">
+      <div class="new-input-row">
+        <input id="new-cwd" data-i18n-ph="new.placeholder" placeholder="Search a project, or type an absolute path">
+        <button id="new-account" hidden type="button" data-i18n-title="new.accountSwitch">main</button>
+      </div>
       <div id="new-list"></div>
     </div>
   </div>

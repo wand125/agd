@@ -362,6 +362,7 @@ async function api(path, body, timeoutMs = 15000) {
   } finally { clearTimeout(timer); }
 }
 async function fetchTranscript(s, params = {}) {
+  if (!s?.sid) return { entries: [], start: 0, total: 0 };
   const q = new URLSearchParams({ agent: s.agent, sid: s.sid, ...params });
   // 詳細画面は3秒ごとにこれを呼ぶ。上限が無いと、電波が細いときに応答待ちの
   // リクエストが積み上がって復帰後にまとめて流れ込む
@@ -484,6 +485,8 @@ function connect() {
       if (!agd.assetVersion) agd.assetVersion = msg.assetVersion;
       else if (agd.assetVersion !== msg.assetVersion) { location.reload(); return; }
     }
+    agd.multiAccount = !!msg.multiAccount;
+    agd.accounts = msg.accounts || ["main"];
     agd.sessions = msg.sessions || [];
     // 描画side の例外で受信ループを壊さない
     try { agd.onSnapshot?.(agd.sessions, msg.changes || []); }
@@ -526,4 +529,13 @@ async function loadConfig() {
     agd.pathStrip = c.pathStrip || "";
     return c;
   } catch { return {}; }
+}
+
+// リモートと Codex にはローカルのアカウント表示を付けない。
+function accountTag(s) {
+  return agd.multiAccount && s.sid && s.agent === "claude" && !s.remote
+    ? `<span class="account-tag">${esc(s.account || "main")}</span>` : "";
+}
+function accountSuffix(s) {
+  return agd.multiAccount && s.sid && s.agent === "claude" && !s.remote ? ` · ${s.account || "main"}` : "";
 }

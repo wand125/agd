@@ -260,6 +260,8 @@
                animation: sheetUp .2s cubic-bezier(.2,.8,.2,1); }
   #new-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 8px; }
   #new-title { font-size: 15px; font-weight: 600; }
+  .account-tag { font-size: 10px; color: var(--dim); flex: none; }
+  #new-account { font-size: 10px; color: var(--dim); background: transparent; border: 1px solid var(--border); border-radius: 10px; }
   #new-agent { margin-left: auto; }
   /* エージェント切替。今の値だけでなく選べる側も見えるように両方並べる。
      指で押すので PC 版より当たり判定を大きめに取る */
@@ -354,6 +356,7 @@
       <span class="agent-toggle" id="new-agent">
         <span class="opt on" data-agent="claude">claude</span><span class="opt" data-agent="codex">codex</span>
       </span>
+      <button id="new-account" hidden type="button" data-i18n-title="new.accountSwitch">main</button>
       <button class="hbtn" id="new-close" aria-label="Close">
         <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>

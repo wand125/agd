@@ -12,7 +12,42 @@ set -uo pipefail
 
 CODEX_SESSIONS="$HOME/.codex/sessions"
 CODEX_INDEX="$HOME/.codex/session_index.jsonl"
-CLAUDE_PROJECTS="$HOME/.claude/projects"
+CLAUDE_CONFIG_DIRS=("$HOME/.claude")
+# 明示指定では projects が未作成でも含め、自動探索では実在するものだけ拾う。
+if [[ "${AGD_CLAUDE_CONFIG_DIRS+x}" ]]; then
+  IFS=: read -r -a claude_extra <<< "$AGD_CLAUDE_CONFIG_DIRS"
+else
+  claude_extra=("$HOME"/.claude-*)
+fi
+for config in "${claude_extra[@]}"; do
+  [[ -n "$config" ]] || continue
+  config="${config/#\~/$HOME}"
+  config="${config%/}"
+  [[ "$config" == "$HOME/.claude" ]] && continue
+  if [[ "${AGD_CLAUDE_CONFIG_DIRS+x}" || -d "$config/projects" ]]; then
+    duplicate=false
+    for known in "${CLAUDE_CONFIG_DIRS[@]}"; do [[ "$known" == "$config" ]] && duplicate=true; done
+    $duplicate || CLAUDE_CONFIG_DIRS+=("$config")
+  fi
+done
+
+claude_label() {
+  if [[ "$1" == "$HOME/.claude" ]]; then echo main
+  else local label="${1##*/}"; echo "${label#.claude-}"
+  fi
+}
+
+claude_config_for_sid() {
+  local sid=$1 config f mt best_mt=-1 best="$HOME/.claude"
+  for config in "${CLAUDE_CONFIG_DIRS[@]}"; do
+    for f in "$config/projects"/*/"$sid.jsonl"; do
+      [[ -f "$f" ]] || continue
+      mt=$(stat -f '%m' "$f")
+      if (( mt > best_mt )); then best_mt=$mt; best=$config; fi
+    done
+  done
+  echo "$best"
+}
 CACHE_DIR="$HOME/.cache/agd"
 ROLLOUT_CACHE="$CACHE_DIR/rollouts.tsv"   # path \t session_id \t cwd
 RECENT_LIMIT=8
@@ -83,16 +118,31 @@ rollout_by_id() { # session_id → "path \t cwd"
 
 # ---- 実行中: Claude Code (公式 agent view API) --------------------------------
 list_claude_running() {
-  claude agents --json 2>/dev/null | jq -r '.[] |
+  local d config f i=0
+  d=$(mktemp -d)
+  for config in "${CLAUDE_CONFIG_DIRS[@]}"; do
+    if [[ "$config" == "$HOME/.claude" ]]; then
+      env -u CLAUDE_CONFIG_DIR claude agents --json > "$d/$i" 2>/dev/null &
+    else
+      CLAUDE_CONFIG_DIR="$config" claude agents --json > "$d/$i" 2>/dev/null &
+    fi
+    i=$((i + 1))
+  done
+  wait
+  # 一方の取得に失敗しても、他方の結果は一覧へ通す。
+  for f in "$d"/*; do jq -c '.[]' "$f" 2>/dev/null; done | jq -sr 'unique_by(.pid) | .[] |
     [ .pid, (.status // "idle"), (.name // ""), .cwd, .sessionId,
       ((now * 1000 - .startedAt) / 1000 | floor) ] | @tsv' |
   while IFS=$'\t' read -r pid status name cwd sid age_s; do
     local tty; tty=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
     [[ "$tty" == "??" ]] && tty=""
-    printf 'jump:%s:claude:%s:%s\t%s claude\t%-7s\t%s\t%s\t%s\n' \
-      "$tty" "$sid" "$cwd" "$(state_icon "$status")" "$status" \
+    local tag=""
+    (( ${#CLAUDE_CONFIG_DIRS[@]} > 1 )) && tag=" [$(claude_label "$(claude_config_for_sid "$sid")")]"
+    printf 'jump:%s:claude:%s:%s\t%s claude%s\t%-7s\t%s\t%s\t%s\n' \
+      "$tty" "$sid" "$cwd" "$(state_icon "$status")" "$tag" "$status" \
       "${name:-$sid}" "$(short_cwd "$cwd")" "$(fmt_age "$age_s")"
   done
+  rm -rf "$d"
 }
 
 # ---- 実行中: Codex (プロセス + rollout キャッシュ突合) -------------------------
@@ -133,25 +183,29 @@ list_codex_running() {
 # ---- 最近の resume 可能セッション(実行中を除く) ------------------------------
 list_claude_recent() {
   local running_ids=$1 t; t=$(now)
-  for dir in "$CLAUDE_PROJECTS"/*/; do
-    local f; f=$(ls -t "$dir"*.jsonl 2>/dev/null | head -1)
-    [[ -z "$f" ]] && continue
-    local sid; sid=$(basename "$f" .jsonl)
-    [[ "$running_ids" == *"$sid"* ]] && continue
-    echo "$(stat -f '%m' "$f")|$sid|$f"
-  done | sort -rn -t'|' | head -"$RECENT_LIMIT" |
-  while IFS='|' read -r mt sid f; do
-    local cwd summary
+  local config dir
+  for config in "${CLAUDE_CONFIG_DIRS[@]}"; do
+    for dir in "$config/projects"/*/; do
+      local f; f=$(ls -t "$dir"*.jsonl 2>/dev/null | head -1)
+      [[ -z "$f" ]] && continue
+      local sid; sid=$(basename "$f" .jsonl)
+      [[ "$running_ids" == *"$sid"* ]] && continue
+      echo "$(stat -f '%m' "$f")|$sid|$f|$config"
+    done
+  done | sort -rn -t'|' | awk -F'|' '!seen[$2]++' | head -"$RECENT_LIMIT" |
+  while IFS='|' read -r mt sid f config; do
+    local cwd summary tag=""
+    (( ${#CLAUDE_CONFIG_DIRS[@]} > 1 )) && tag=" [$(claude_label "$config")]"
     cwd=$(head -20 "$f" | grep -m1 -o '"cwd":"[^"]*"' | cut -d'"' -f4)
     [[ -z "$cwd" ]] && continue
     summary=$(grep -m1 '"type":"summary"' "$f" 2>/dev/null |
               jq -r '.summary // empty' 2>/dev/null | cut -c1-40)
     # summary が無ければ最後のプロンプト文で代用
-    [[ -z "$summary" && -f "$HOME/.claude/history.jsonl" ]] && \
-      summary=$(grep "\"sessionId\":\"$sid\"" "$HOME/.claude/history.jsonl" | tail -1 |
+    [[ -z "$summary" && -f "$config/history.jsonl" ]] && \
+      summary=$(grep "\"sessionId\":\"$sid\"" "$config/history.jsonl" | tail -1 |
                 jq -r '.display // empty' 2>/dev/null | tr '\n' ' ' | cut -c1-40)
-    printf 'resume:claude:%s:%s\t- claude\t%-7s\t%s\t%s\t%s\n' \
-      "$sid" "$cwd" "resume" "${summary:-$sid}" "$(short_cwd "$cwd")" \
+    printf 'resume:claude:%s:%s\t- claude%s\t%-7s\t%s\t%s\t%s\n' \
+      "$sid" "$cwd" "$tag" "resume" "${summary:-$sid}" "$(short_cwd "$cwd")" \
       "$(fmt_age $(( t - mt )))"
   done
 }
@@ -232,7 +286,14 @@ APPLESCRIPT
 open_resume() { # agent, session_id, cwd → 新しいタブ/tmuxウィンドウで resume
   local agent=$1 sid=$2 cwd=$3 cmd
   case "$agent" in
-    claude) cmd="cd ${cwd@Q} && claude --resume $sid" ;;
+    claude)
+      local config; config=$(claude_config_for_sid "$sid")
+      if [[ "$config" == "$HOME/.claude" ]]; then
+        cmd="cd ${cwd@Q} && env -u CLAUDE_CONFIG_DIR claude --resume ${sid@Q}"
+      else
+        cmd="cd ${cwd@Q} && CLAUDE_CONFIG_DIR=${config@Q} claude --resume ${sid@Q}"
+      fi
+      ;;
     codex)  cmd="cd ${cwd@Q} && codex resume $sid" ;;
   esac
   if [[ -n "${TMUX:-}" ]]; then

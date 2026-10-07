@@ -274,6 +274,8 @@ function renderGrid() {
     el.style.order = i;
     el.style.borderLeftColor = projColor(s.cwd);
     el.querySelector(".agent-tag").textContent = s.agent;
+    el.querySelector(".account-tag")?.remove();
+    el.querySelector(".agent-tag").insertAdjacentHTML("afterend", accountTag(s));
     const pt = el.querySelector(".proj-tag");
     pt.textContent = projName(s.cwd);
     pt.style.background = projColor(s.cwd);
@@ -711,7 +713,7 @@ async function runCommand(c) {
     toggleMaskView();
   } else if (c === "sum") {
     const key = curSelKey();
-    if (!key) { toast(t("toast.sumNoSession")); return; }
+    if (!key || !sessionOf(key)?.sid) { toast(t("toast.sumNoSession")); return; }
     api("/api/summarize", { key }).then(() => toast(t("toast.summarizing")));
   } else if (c.startsWith("/")) {
     // スラッシュコマンドを選択セッションへそのまま送信(:/clear など)
@@ -773,13 +775,13 @@ function resumeSelected(key) {
 }
 
 async function resumeSession(s) {
-  if (!s || resumeBusy) return;
+  if (!s?.sid || resumeBusy) return;
   resumeBusy = true;
   // 例外で抜けるとフラグが立ちっぱなしになり、以後の再開が全て無視される
   try {
     // リモートのセッションはそのホスト側で再開する(cwd は母艦に存在しない)
     await api("/api/resume", {
-      agent: s.agent, sid: s.sid, cwd: s.cwd,
+      agent: s.agent, sid: s.sid, cwd: s.cwd, account: s.account,
       cardKey: s.remote ? s.key : "",
     });
   } catch (e) {
@@ -818,7 +820,7 @@ function buildRow(s, running) {
     <span class="dot"></span>
     <div class="row-main">
       <div class="row-line1">
-        <span class="agent-tag">${s.agent}</span>
+        <span class="agent-tag">${s.agent}</span>${accountTag(s)}
         <span class="proj-tag" style="background:${projColor(s.cwd)}">${esc(projName(s.cwd))}</span>
         <span class="card-title"></span>
         <span class="git-badge">${running ? gitBadge(s.git) : ""}</span>
@@ -1538,6 +1540,8 @@ async function openDetail(key) {
   if (!s) return;
   $("overlay").classList.add("show");
   $("d-agent").textContent = s.agent;
+  $("d-agent").parentElement.querySelector(".account-tag")?.remove();
+  $("d-agent").insertAdjacentHTML("afterend", accountTag(s));
   $("d-title").innerHTML =
     esc(maskText(s.name)) + (s.title ? ` <span class="ai-title">${esc(maskText(s.title))}</span>` : "");
   $("d-meta").textContent = `${shortCwd(s.cwd)} · ${t(`status.${s.status}`)}`;
@@ -1592,7 +1596,7 @@ let logTotal = 0;
 let detailSub = null;  // 表示中のサブエージェントID(null = 本体)
 // サブエージェント一覧をセレクタに反映(claude のみ)
 async function loadSubagents(s) {
-  if (s.agent !== "claude") { $("d-sub").style.display = "none"; return; }
+  if (!s.sid || s.agent !== "claude") { $("d-sub").style.display = "none"; return; }
   try {
     const r = await fetch(`/api/subagents?agent=claude&sid=${encodeURIComponent(s.sid)}`);
     const { subagents } = await r.json();
@@ -1772,7 +1776,7 @@ async function runSearch(q) {
     const row = document.createElement('div');
     row.className = "hit-row";
     row.innerHTML = `
-      <span class="agent-tag">${h.agent}</span>
+      <span class="agent-tag">${h.agent}</span>${accountTag(h)}
       <span class="proj-tag" style="background:${projColor(h.cwd)}">${esc(projName(h.cwd))}</span>
       <strong></strong>
       <span class="card-meta"> ${t("search.hits", { n: h.count })} · ${fmtAge(Math.floor((Date.now() - h.mtime) / 1000))}</span>
@@ -1794,12 +1798,15 @@ $("search-overlay").onclick = (e) => { if (e.target === $("search-overlay")) clo
 
 // ---------------- 新規セッション(コマンドパレット型) ----------------
 let newAgent = "claude";
+let newAccount = "main";
 let newProjects = [];   // {cwd, ageS}
 let newSel = 0;
 let newLaunchBusy = false;
 let pendingSelect = null;  // 起動後、新カード出現時に選択を移すための待ち受け
 
 function openNew() {
+  const selected = sessionOf(activeTab === "split" ? listKey : curSelKey());
+  newAccount = selected?.agent === "claude" && !selected.remote ? selected.account || "main" : "main";
   $("new-overlay").classList.add("show");
   $("new-cwd").value = "";
   newSel = 0;
@@ -1927,13 +1934,13 @@ function renderNewList() {
 }
 // cardKey を渡すと、そのセッションのホスト側で起こす(リモートの複製用)。
 // 省略すれば従来どおり母艦で起動する
-async function launchNew(agent, cwd, create = false, cardKey = "") {
+async function launchNew(agent, cwd, create = false, cardKey = "", account = newAccount) {
   if (!cwd || newLaunchBusy) return;
   newLaunchBusy = true;
   // 例外で抜けるとフラグが立ちっぱなしになり、以後の起動が全て無視される
   let r;
   try {
-    r = await api("/api/new", { agent, cwd, create, cardKey });
+    r = await api("/api/new", { agent, cwd, create, cardKey, account });
   } catch (e) {
     toastError(t("toast.launchFailed", { err: String(e?.message ?? e) }));
     return;
@@ -1950,9 +1957,9 @@ async function launchNew(agent, cwd, create = false, cardKey = "") {
 // Ctrl+N: 選択カードと同じプロジェクト・同じエージェントで複製起動
 function duplicateSession(key) {
   const s = sessionOf(key);
-  if (!s?.cwd) { toast(t("toast.noCardSelected")); return; }
+  if (!s?.sid || !s?.cwd) { toast(t("toast.noCardSelected")); return; }
   // リモートのセッションはそのホスト側で複製する(cwd は母艦に存在しない)
-  launchNew(s.agent, s.cwd, false, s.remote ? s.key : "");
+  launchNew(s.agent, s.cwd, false, s.key, s.account || "main");
 }
 // Ctrl+C: 選択セッションの会話を resume で引き継いで新タブ起動(claude/codex 両対応)
 async function resumeContinue(key) {
@@ -1964,7 +1971,7 @@ async function resumeContinue(key) {
   try {
     // リモートのセッションはそのホスト側で fork する(cwd は母艦に存在しない)
     r = await api("/api/resume", {
-      agent: s.agent, sid: s.sid, cwd: s.cwd, fork: true,
+      agent: s.agent, sid: s.sid, cwd: s.cwd, account: s.account, fork: true,
       cardKey: s.remote ? s.key : "",
     });
   } catch (e) {
@@ -1981,7 +1988,18 @@ async function resumeContinue(key) {
 }
 // トグルの見た目を現在値に合わせる。textContent を書き換えると中の
 // 2択そのものが消えてしまうので、クラスの付け替えだけで表す
+function paintNewAccount() {
+  const button = $("new-account");
+  button.hidden = !agd.multiAccount || newAgent !== "claude";
+  button.textContent = newAccount;
+}
+$("new-account").onclick = () => {
+  const accounts = agd.accounts || ["main"];
+  newAccount = accounts[(accounts.indexOf(newAccount) + 1) % accounts.length];
+  paintNewAccount();
+};
 function paintNewAgent() {
+  paintNewAccount();
   $("new-agent-chip").querySelectorAll(".opt")
     .forEach(o => o.classList.toggle("on", o.dataset.agent === newAgent));
 }

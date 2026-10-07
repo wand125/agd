@@ -2,10 +2,10 @@
 // 検出キャッシュと安定キーを保持し、画面由来の状態補正を行う。
 import { type RolloutMeta, type Session, type GitInfo } from "./types";
 import { readdirSync, statSync, existsSync, readFileSync, openSync, readSync, closeSync } from "fs";
-import { join } from "path";
-import { CODEX_SESSIONS, CODEX_INDEX, BUSY_WINDOW_S, CLAUDE_PROJECTS, RECENT_LIMIT, CLAUDE_HISTORY } from "./config";
+import { basename, join } from "path";
+import { CODEX_SESSIONS, CODEX_INDEX, BUSY_WINDOW_S, CLAUDE_CONFIG_DIRS, RECENT_LIMIT } from "./config";
 import { sh } from "./proc";
-import { aiTitleForSid, aiTitleOf, findClaudeTranscript, askPromptForSid } from "./logs";
+import { claudeAccountOf, claudeTranscripts, aiTitleForSid, aiTitleOf, findClaudeTranscript, askPromptForSid } from "./logs";
 import { readHead } from "./transcript";
 import { detectPrompt } from "./screen";
 
@@ -168,7 +168,7 @@ export function codexNameFor(sid: string, path?: string): string {
 
 // `claude agents --json` はセッションが増えると 1 分前後かかることがある(実測 58〜88 秒)。
 // poll() から同期的に呼ぶとポーリングごと詰まって一覧が空になるため、ssh の remote 系と
-// 同じくキャッシュ + 独立タイマーに分離する。claudeRunning() はキャッシュを読むだけ。
+// 同じくキャッシュ + 独立タイマーに分離する。未登録のプロセスは ps から補う。
 let lastClaudeRunning: { at: number; list: Session[] } = { at: 0, list: [] };
 
 const CLAUDE_RUNNING_STALE_MS = 300_000;  // 取得に 1 分かかるので短いと表示が点滅する
@@ -177,9 +177,53 @@ let claudeRefreshInFlight = false;
 
 let lastSlowAgentsWarn = 0;
 
-export function claudeRunning(): Session[] {
-  return Date.now() - lastClaudeRunning.at < CLAUDE_RUNNING_STALE_MS
+// 登録前の信頼確認・MCP 承認でも画面を開けるよう、tty を持つ本体だけを拾う。
+export function claudeProcesses(psOut: string): { pid: number; tty: string; ageS: number }[] {
+  const out: { pid: number; tty: string; ageS: number }[] = [];
+  for (const line of psOut.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
+    if (!m || m[3] === "??" || m[3] === "?") continue;
+    const [exe, ...args] = m[4].split(/\s+/);
+    if (basename(exe) !== "claude" && !exe.includes(".local/share/claude/versions/")) continue;
+    if (args.some(a => /^(?:-p|--print)(?:=|$)/.test(a))) continue;
+    // agents 等の管理コマンドやヘルパーは、端末があっても対話セッションではない。
+    if (/^(agents|auth|login|logout|mcp|plugin|plugins|install|update|upgrade|doctor|setup-token|remote-control|serve|completion|config)$/.test(args[0] ?? "")) continue;
+    if (args.some(a => /^(--help|-h|--version|-v)$/.test(a))) continue;
+    out.push({ pid: Number(m[1]), tty: m[3], ageS: etimeSec(m[2]) });
+  }
+  return out;
+}
+
+const claudePendingCwdCache = new Map<number, string>();
+export async function claudeRunning(): Promise<Session[]> {
+  const procs = claudeProcesses(await psSnapshot());
+  // await 中に agents の更新が完了することもあるため、合成直前にも pid を照合する。
+  const registered = new Set(lastClaudeRunning.list.map(s => s.pid));
+  const pending = procs.filter(p => !registered.has(p.pid));
+  const alive = new Set(pending.map(p => p.pid));
+  for (const pid of claudePendingCwdCache.keys())
+    if (!alive.has(pid)) claudePendingCwdCache.delete(pid);
+  const unknown = pending.filter(p => !claudePendingCwdCache.has(p.pid));
+  if (unknown.length) {
+    const out = await sh(["lsof", "-a", "-p", unknown.map(p => p.pid).join(","), "-d", "cwd", "-Fpn"]);
+    let pid = 0;
+    for (const line of out.split("\n")) {
+      if (line.startsWith("p")) pid = Number(line.slice(1));
+      else if (line.startsWith("n") && alive.has(pid)) claudePendingCwdCache.set(pid, line.slice(1));
+    }
+    // 取得失敗はキャッシュせず次回に再試行する。cwd が無くても画面は開ける。
+  }
+  const list = Date.now() - lastClaudeRunning.at < CLAUDE_RUNNING_STALE_MS
     ? lastClaudeRunning.list : [];
+  const currentPids = new Set(lastClaudeRunning.list.map(s => s.pid));
+  return [...list, ...pending.filter(p => !currentPids.has(p.pid)).map(p => {
+    const cwd = claudePendingCwdCache.get(p.pid) ?? "";
+    return {
+      key: `claude:pid:${p.pid}`, agent: "claude" as const, sid: "",
+      name: `${basename(cwd) || "Claude"} (起動中)`, cwd,
+      status: "waiting", running: true, ...p,
+    };
+  })];
 }
 
 export async function refreshClaudeRunning(): Promise<void> {
@@ -195,18 +239,28 @@ export async function refreshClaudeRunning(): Promise<void> {
 
 async function refreshClaudeRunningInner(): Promise<void> {
   const t0 = Date.now();
-  const out = await sh(["claude", "agents", "--json"]);
+  // 各アカウントの取得は 30〜90 秒かかるため並列にする(実測)。
+  const results = await Promise.all(CLAUDE_CONFIG_DIRS.map(async config => {
+    const env = { ...process.env } as Record<string, string>;
+    delete env.CLAUDE_CONFIG_DIR;
+    if (!config.isDefault) env.CLAUDE_CONFIG_DIR = config.dir;
+    const out = await sh(["claude", "agents", "--json"], undefined, undefined, env);
+    try {
+      const arr = JSON.parse(out);
+      return Array.isArray(arr) ? arr.map(a => ({ ...a, sourceAccount: config.label })) : [];
+    } catch { return []; }
+  }));
   const elapsed = Date.now() - t0;
   // 遅いときだけ知らせる。毎回出すと遅い環境ではログが埋まる
   if (elapsed >= 5000 && Date.now() - lastSlowAgentsWarn > 60_000) {
     lastSlowAgentsWarn = Date.now();
     console.log(`claude agents: ${(elapsed / 1000).toFixed(1)}s (遅延。セッション数が多い可能性)`);
   }
-  let arr: any[] = [];
-  try { arr = JSON.parse(out); } catch {
-    // 一時的な失敗ではキャッシュを触らない(有効期限内なら前回値が使われる)
-    return;
-  }
+  const byPid = new Map<number, any>();
+  for (const a of results.flat()) if (!byPid.has(a.pid)) byPid.set(a.pid, a);
+  // background の agent は pid が null。ps -p に混ぜると "Invalid process id" で
+  // 全件の出力が空になり、全セッションが死亡扱いになる(2026-10-07)
+  const arr = [...byPid.values()].filter(a => Number.isInteger(a.pid));
   // 空の結果でキャッシュを潰さない。取得失敗と「本当に 0 件」は区別できないため、
   // 消えるべきセッションは下の ps フィルタと有効期限切れに任せる
   if (!arr.length) return;
@@ -228,6 +282,7 @@ async function refreshClaudeRunningInner(): Promise<void> {
       key: `claude:${a.sessionId}`,
       agent: "claude" as const,
       sid: a.sessionId,
+      account: claudeAccountOf(a.sessionId) ?? a.sourceAccount,
       name: a.name || a.sessionId,
       // Claude アプリ側の表示名(ai-title)。識別名と併記する
       title: aiTitleForSid(a.sessionId),
@@ -279,8 +334,8 @@ const codexCwdCache = new Map<number, string>();
 
 // POLL_MS(2.5s)より長くする。短いと毎周期で期限切れになり、1周に2回ある
 // 呼び出しの間でしか効かない(実測: 2000ms では codexRunning が 400ms のまま)。
-// プロセスの増減が最大 5 秒遅れて見えるが、セッションの検出は claude agents 側が
-// 持っており、ここは codex の検出と ssh の attach 判定にしか使わないので許容できる
+// プロセスの増減は最大 5 秒遅れて見える。Claude の登録前検出・codex の検出・
+// ssh の attach 判定で共有する
 const PS_CACHE_MS = 5000;
 
 export async function psSnapshot(): Promise<string> {
@@ -418,20 +473,13 @@ export async function codexRunning(): Promise<Session[]> {
 
 export function claudeRecent(excludeSids: Set<string>): Session[] {
   const out: Session[] = [];
-  let dirs: string[] = [];
-  try { dirs = readdirSync(CLAUDE_PROJECTS); } catch { return []; }
-  const candidates: { mtime: number; sid: string; path: string }[] = [];
-  for (const d of dirs) {
-    const dir = join(CLAUDE_PROJECTS, d);
-    let files: string[] = [];
-    try { files = readdirSync(dir).filter(f => f.endsWith(".jsonl")); } catch { continue; }
-    let best: { mtime: number; sid: string; path: string } | null = null;
-    for (const f of files) {
-      let st; try { st = statSync(join(dir, f)); } catch { continue; }
-      if (!best || st.mtimeMs > best.mtime) best = { mtime: st.mtimeMs, sid: f.replace(/\.jsonl$/, ""), path: join(dir, f) };
-    }
-    if (best && !excludeSids.has(best.sid)) candidates.push(best);
+  const byProject = new Map<string, ReturnType<typeof claudeTranscripts>[number]>();
+  for (const c of claudeTranscripts()) {
+    const dir = c.path.slice(0, c.path.lastIndexOf("/"));
+    const best = byProject.get(dir);
+    if (!best || c.mtime > best.mtime) byProject.set(dir, c);
   }
+  const candidates = [...byProject.values()].filter(c => !excludeSids.has(c.sid));
   candidates.sort((a, b) => b.mtime - a.mtime);
   for (const c of candidates.slice(0, RECENT_LIMIT)) {
     // cwd と要約を先頭部分から抽出
@@ -446,7 +494,7 @@ export function claudeRecent(excludeSids: Set<string>): Session[] {
     if (!cwd) continue;
     if (name === c.sid) name = historyPrompt(c.sid) || c.sid;
     out.push({
-      key: `claude:${c.sid}`, agent: "claude", sid: c.sid, name, cwd,
+      key: `claude:${c.sid}`, agent: "claude", sid: c.sid, account: c.account, name, cwd,
       title: aiTitleOf(c.path),
       status: "resumable", running: false, tty: "",
       ageS: Math.floor((Date.now() - c.mtime) / 1000),
@@ -460,8 +508,8 @@ let historyCache: Map<string, string> | null = null;
 export function historyPrompt(sid: string): string {
   if (!historyCache) {
     historyCache = new Map();
-    try {
-      const lines = readFileSync(CLAUDE_HISTORY, "utf8").trim().split("\n");
+    for (const config of CLAUDE_CONFIG_DIRS) try {
+      const lines = readFileSync(config.history, "utf8").trim().split("\n");
       for (const l of lines) {
         try { const o = JSON.parse(l); if (o.sessionId && o.display) historyCache.set(o.sessionId, o.display); } catch {}
       }
@@ -546,7 +594,7 @@ export function assignStableKeys(running: Session[]) {
 // 長いツール実行中(書き込みなし)の誤判定を避けるため閾値は10分と長めに取る
 export function fixZombieBusy(running: Session[]) {
   for (const s of running) {
-    if (s.agent !== "claude" || s.status !== "busy") continue;
+    if (s.agent !== "claude" || !s.sid || s.status !== "busy") continue;
     const p = findClaudeTranscript(s.sid);
     if (!p) continue;
     try { if (Date.now() - statSync(p).mtimeMs > 10 * 60_000) s.status = "idle"; } catch {}
@@ -564,7 +612,7 @@ export function applyPrompts(running: Session[], screens: Map<string, string>) {
     // ただし「画面にも選択プロンプトが出ている」ことは条件に残す。転記だけを
     // 根拠にすると、応答直後でまだ tool_result が書かれていない一瞬に、待機して
     // いないセッションへボタンを出してしまう(実際に踏んだ)。
-    const ask = s.agent === "claude" && p?.options.length
+    const ask = s.agent === "claude" && s.sid && p?.options.length
       ? askPromptForSid(s.sid, p.options.map(o => o.label))
       : null;
     // 選択の実行はキー送信なので、カーソル位置だけは画面の値を使う。

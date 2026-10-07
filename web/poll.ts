@@ -7,7 +7,7 @@ import { statSync } from "fs";
 import { join } from "path";
 import { type Snapshot, type RemoteSession, type SshAttach, type Session, type StatusChange } from "./types";
 import { type RemoteHost, remoteSessions, remoteCapture } from "./remote";
-import { getConfig, POLL_MS } from "./config";
+import { getConfig, POLL_MS, MULTI_ACCOUNT, CLAUDE_CONFIG_DIRS } from "./config";
 import { psSnapshot, updateRolloutCache, loadCodexNames, claudeRunning, codexRunning, assignStableKeys, claudeRecent, codexRecent, fixZombieBusy, applyPrompts, gitInfo } from "./detect";
 import { detectPrompt } from "./screen";
 import { captureScreens, isTtyStalled, tmuxTargetForTty, isAltScreenTty } from "./terminal";
@@ -23,7 +23,7 @@ export function assetVersion(): string {
   return String(Math.floor(v));
 }
 
-let lastSnapshot: Snapshot = { sessions: [], at: 0 };
+let lastSnapshot: Snapshot = { sessions: [], at: 0, multiAccount: MULTI_ACCOUNT, accounts: CLAUDE_CONFIG_DIRS.map(c => c.label) };
 
 const prevStatus = new Map<string, string>();
 
@@ -160,8 +160,8 @@ export async function poll() {
   try {
     await updateRolloutCache();
     loadCodexNames();
-    // claudeRunning() はキャッシュ読み出しのみ(取得は refreshClaudeRunning が別タイマーで行う)
-    const cr = claudeRunning();
+    // agents の取得は別タイマーで行い、登録前のプロセスだけ ps から補う
+    const cr = await claudeRunning();
     const xr = await codexRunning();
     const running = [...cr, ...xr, ...remoteCacheList()];
     assignStableKeys(running);
@@ -187,7 +187,7 @@ export async function poll() {
         stalled: s.tty && isTtyStalled(s.tty) ? true : undefined,
         tmuxTarget: s.tty ? tmuxTargetForTty(s.tty) : undefined,
         // 全画面 TUI は画面の高さ分しか取れないので、溢れた最終応答を添える
-        reply: s.agent === "claude" && s.tty && !s.remote && isAltScreenTty(s.tty)
+        reply: s.agent === "claude" && s.sid && s.tty && !s.remote && isAltScreenTty(s.tty)
           ? fullscreenReply(s.sid, screens.get(s.tty)) : undefined,
       }));
     pruneReplyCache(runningSids);
@@ -203,7 +203,7 @@ export async function poll() {
         seen.add(k);
       }
     }
-    lastSnapshot = { sessions, at: Date.now() };
+    lastSnapshot = { ...lastSnapshot, sessions, at: Date.now() };
     const changes = detectChanges(running);
     fireSummaries(changes, running);
     fireMacNotify(changes);

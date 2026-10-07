@@ -9,6 +9,7 @@
 
 const STRINGS = {
   en: {
+    "new.accountSwitch": "Click to switch Claude account",
     // ---- mobile ----
     "m.empty": "No sessions match",
     "m.launchNew": "New session here",
@@ -268,6 +269,7 @@ const STRINGS = {
   },
 
   ja: {
+    "new.accountSwitch": "クリックで Claude アカウントを切替",
     // ---- mobile ----
     "m.empty": "該当するセッションがありません",
     "m.launchNew": "このプロジェクトで新規",

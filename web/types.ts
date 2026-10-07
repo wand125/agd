@@ -11,6 +11,7 @@ export type Session = {
   key: string;            // agent:sid
   agent: "claude" | "codex";
   sid: string;
+  account?: string;      // Claude 設定ディレクトリのラベル
   name: string;
   title?: string;        // Claude アプリの表示名(ai-title)。あれば併記する
   cwd: string;
@@ -31,13 +32,13 @@ export type Session = {
 };
 
 // ---------------------------------------------------------------- 横断ログ検索
-export type SearchHit = { agent: string; sid: string; name: string; cwd: string; mtime: number; count: number; snippet: string };
+export type SearchHit = { account?: string; agent: string; sid: string; name: string; cwd: string; mtime: number; count: number; snippet: string };
 
-export type IndexTarget = { path: string; agent: "claude" | "codex"; sid: string; mtime: number };
+export type IndexTarget = { account?: string; path: string; agent: "claude" | "codex"; sid: string; mtime: number };
 
 // ---------------------------------------------------------------- ポーリング + WebSocket
 // reply: 全画面 TUI で画面に収まらなかった最終応答(web/reply.ts)
-export type Snapshot = { sessions: (Session & { screen?: string; reply?: string })[]; at: number };
+export type Snapshot = { multiAccount: boolean; accounts: string[]; sessions: (Session & { screen?: string; reply?: string })[]; at: number };
 
 // ---------------------------------------------------------------- リモート(ssh + tmux)
 // ssh は往復が読めないためメインのポーリングとは分離し、独立タイマーで

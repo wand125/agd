@@ -1,10 +1,10 @@
 // トランスクリプトの参照・表示名・プロンプト解析と横断ログ検索を扱う。
 // 検出キャッシュへの参照は起動側から登録し、検出処理との循環依存を避ける。
 // ---------------------------------------------------------------- トランスクリプト解析は transcript.ts へ移設
-import { readdirSync, statSync, openSync, readSync, closeSync, existsSync } from "fs";
+import { readdirSync, statSync, openSync, readSync, closeSync } from "fs";
 import { join } from "path";
 import { forEachLineChunk, readHead } from "./transcript";
-import { CLAUDE_PROJECTS, HOME } from "./config";
+import { CLAUDE_CONFIG_DIRS, HOME } from "./config";
 import { type PromptInfo, detectAskPrompt } from "./screen";
 import { type SearchHit, type RolloutMeta } from "./types";
 import { sh } from "./proc";
@@ -70,14 +70,63 @@ export function fileAllowedBy(transcript: string, want: string): boolean {
   return ok.has(want);
 }
 
-export function findClaudeTranscript(sid: string): string | null {
-  let dirs: string[] = [];
-  try { dirs = readdirSync(CLAUDE_PROJECTS); } catch { return null; }
-  for (const d of dirs) {
-    const p = join(CLAUDE_PROJECTS, d, `${sid}.jsonl`);
-    if (existsSync(p)) return p;
+type ClaudeTranscript = { path: string; account: string; sid: string; mtime: number };
+
+// 移動前のプロジェクトにも同じ sid が残るため、更新日時が新しい方を採用する。
+export function claudeTranscripts(): ClaudeTranscript[] {
+  const found = new Map<string, ClaudeTranscript>();
+  for (const config of CLAUDE_CONFIG_DIRS) {
+    let dirs: string[];
+    try { dirs = readdirSync(config.projects); } catch { continue; }
+    for (const d of dirs) {
+      const dir = join(config.projects, d);
+      let files: string[];
+      try { files = readdirSync(dir); } catch { continue; }
+      for (const f of files) {
+        if (!f.endsWith(".jsonl")) continue;
+        const path = join(dir, f), sid = f.slice(0, -6);
+        try {
+          const st = statSync(path);
+          if (!st.isFile()) continue;
+          const prev = found.get(sid);
+          if (!prev || st.mtimeMs > prev.mtime)
+            found.set(sid, { path, sid, account: config.label, mtime: st.mtimeMs });
+        } catch {}
+      }
+    }
   }
-  return null;
+  return [...found.values()];
+}
+
+// 同じ処理内でパスとアカウントを引く場合は走査を共有する。次の処理では再確認する。
+const transcriptLookup = new Map<string, { path: string; account: string } | null>();
+function findClaudeTranscriptWithAccount(sid: string): { path: string; account: string } | null {
+  if (!sid) return null;
+  if (transcriptLookup.has(sid)) return transcriptLookup.get(sid)!;
+  let best: ClaudeTranscript | null = null;
+  for (const config of CLAUDE_CONFIG_DIRS) {
+    let dirs: string[];
+    try { dirs = readdirSync(config.projects); } catch { continue; }
+    for (const d of dirs) {
+      const path = join(config.projects, d, `${sid}.jsonl`);
+      try {
+        const st = statSync(path);
+        if (st.isFile() && (!best || st.mtimeMs > best.mtime))
+          best = { path, account: config.label, sid, mtime: st.mtimeMs };
+      } catch {}
+    }
+  }
+  transcriptLookup.set(sid, best);
+  queueMicrotask(() => transcriptLookup.delete(sid));
+  return best;
+}
+
+export function findClaudeTranscript(sid: string): string | null {
+  return findClaudeTranscriptWithAccount(sid)?.path ?? null;
+}
+
+export function claudeAccountOf(sid: string): string | undefined {
+  return findClaudeTranscriptWithAccount(sid)?.account;
 }
 
 // Claude アプリ(Remote Control 等)に出る表示名。トランスクリプトに
@@ -159,20 +208,8 @@ export function claudeNameFor(sid: string, path: string): string {
 
 export async function searchLogs(q: string): Promise<SearchHit[]> {
   // 対象ファイル収集(claude 全プロジェクト + codex rollout、新しい順に最大400)
-  const files: { path: string; agent: "claude" | "codex"; sid: string; cwd: string; mtime: number }[] = [];
-  try {
-    for (const d of readdirSync(CLAUDE_PROJECTS)) {
-      const dir = join(CLAUDE_PROJECTS, d);
-      let fs2: string[] = [];
-      try { fs2 = readdirSync(dir).filter(f => f.endsWith(".jsonl")); } catch { continue; }
-      for (const f of fs2) {
-        try {
-          const st = statSync(join(dir, f));
-          files.push({ path: join(dir, f), agent: "claude", sid: f.replace(/\.jsonl$/, ""), cwd: "", mtime: st.mtimeMs });
-        } catch {}
-      }
-    }
-  } catch {}
+  const files: { path: string; agent: "claude" | "codex"; account?: string; sid: string; cwd: string; mtime: number }[] =
+    claudeTranscripts().map(f => ({ ...f, agent: "claude", cwd: "" }));
   for (const m of logDetection.rolloutEntries())
     if (m.id) files.push({ path: m.path, agent: "codex", sid: m.id, cwd: m.cwd, mtime: m.mtime * 1000 });
   files.sort((a, b) => b.mtime - a.mtime);
@@ -207,7 +244,7 @@ export async function searchLogs(q: string): Promise<SearchHit[]> {
     } else {
       name = logDetection.codexNameFor(f.sid, f.path);
     }
-    hits.push({ agent: f.agent, sid: f.sid, name, cwd, mtime: f.mtime, count, snippet });
+    hits.push({ account: f.account, agent: f.agent, sid: f.sid, name, cwd, mtime: f.mtime, count, snippet });
   }));
   hits.sort((a, b) => b.mtime - a.mtime);
   return hits;

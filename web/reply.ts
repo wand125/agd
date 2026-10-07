@@ -18,6 +18,7 @@ const pathCache = new Map<string, string | null>();
 const replyCache = new Map<string, { mtime: number; size: number; reply?: string }>();
 
 function transcriptPath(sid: string): string | null {
+  if (!sid) return null;
   let p = pathCache.get(sid);
   if (p === undefined || (p && !safeStat(p))) {
     p = findClaudeTranscript(sid);

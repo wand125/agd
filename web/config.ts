@@ -1,9 +1,9 @@
 // 環境変数とパス・時間設定をモジュール評価時に一度だけ確定する。
 // 設定ファイルは起動側から読み込み、参照と保存の窓口を提供する。
 import { homedir } from "os";
-import { join } from "path";
+import { join, resolve, basename } from "path";
 import { type RemoteHost } from "./remote";
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync, statSync } from "fs";
 
 export const PORT = Number(process.env.AGD_PORT || 8787);
 
@@ -12,6 +12,36 @@ export const HOME = homedir();
 export const CODEX_SESSIONS = join(HOME, ".codex", "sessions");
 
 export const CODEX_INDEX = join(HOME, ".codex", "session_index.jsonl");
+
+export type ClaudeConfigDir = { dir: string; label: string; projects: string; history: string; isDefault: boolean };
+
+// 明示指定では未作成の設定ディレクトリも含める。自動探索では projects のあるものだけ拾う。
+export const CLAUDE_CONFIG_DIRS: ClaudeConfigDir[] = (() => {
+  const defaultDir = join(HOME, ".claude");
+  let extras: string[] = [];
+  if (process.env.AGD_CLAUDE_CONFIG_DIRS !== undefined) {
+    extras = process.env.AGD_CLAUDE_CONFIG_DIRS.split(":").filter(Boolean)
+      .map(p => resolve(p.replace(/^~(?=\/|$)/, HOME)));
+  } else {
+    try {
+      extras = readdirSync(HOME).filter(n => n.startsWith(".claude-")).sort()
+        .map(n => join(HOME, n)).filter(p => {
+          try { return statSync(p).isDirectory() && statSync(join(p, "projects")).isDirectory(); }
+          catch { return false; }
+        });
+    } catch {}
+  }
+  return [...new Set([defaultDir, ...extras])].map(dir => ({
+    dir, label: dir === defaultDir ? "main" : basename(dir).replace(/^\.claude-/, ""),
+    projects: join(dir, "projects"), history: join(dir, "history.jsonl"), isDefault: dir === defaultDir,
+  }));
+})();
+
+export function claudeConfigDirByLabel(label?: string): ClaudeConfigDir {
+  return CLAUDE_CONFIG_DIRS.find(c => c.label === label) ?? CLAUDE_CONFIG_DIRS[0];
+}
+
+export const MULTI_ACCOUNT = CLAUDE_CONFIG_DIRS.length > 1;
 
 export const CLAUDE_PROJECTS = join(HOME, ".claude", "projects");
 

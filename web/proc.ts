@@ -3,10 +3,11 @@
 // ---------------------------------------------------------------- 共通ユーティリティ
 import { OSASCRIPT_TIMEOUT_MS } from "./config";
 
-export async function runCommand(cmd: string[], input?: string, timeoutMs?: number) {
+export async function runCommand(cmd: string[], input?: string, timeoutMs?: number, env?: Record<string, string>) {
   const p = Bun.spawn(cmd, {
     stdin: input ? new TextEncoder().encode(input) : undefined,
     stderr: "pipe",
+    env,
   });
   const outPromise = new Response(p.stdout).text();
   const errPromise = new Response(p.stderr).text();
@@ -32,9 +33,9 @@ export async function runCommand(cmd: string[], input?: string, timeoutMs?: numb
   return { out, err, timedOut };
 }
 
-export async function sh(cmd: string[], input?: string, timeoutMs?: number): Promise<string> {
+export async function sh(cmd: string[], input?: string, timeoutMs?: number, env?: Record<string, string>): Promise<string> {
   try {
-    const r = await runCommand(cmd, input, timeoutMs);
+    const r = await runCommand(cmd, input, timeoutMs, env);
     return r.timedOut ? "" : r.out;
   } catch {
     return "";

@@ -8,7 +8,7 @@ import { statSync, existsSync } from "fs";
 import { type TmuxPane, parseTmuxPanes, TMUX_PANE_FORMAT } from "./screen";
 import { sh, osascriptResult, shStrict, runCommand } from "./proc";
 import { join } from "path";
-import { SCROLLBACK, OSASCRIPT_TIMEOUT_MS, USE_TMUX } from "./config";
+import { SCROLLBACK, OSASCRIPT_TIMEOUT_MS, USE_TMUX, claudeConfigDirByLabel } from "./config";
 import { type RemoteHost } from "./remote";
 
 const TMUX_CANDIDATES = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"];
@@ -580,17 +580,23 @@ async function openInTerminal(inner: string): Promise<string> {
 // fork=true: 会話履歴を引き継ぎつつ新しいセッションIDに分岐する。
 // 素の resume で複製すると両プロセスが同一トランスクリプトに追記してログが交錯するため、
 // 実行中セッションの複製(Ctrl+C)は必ず fork を使う
-export async function openResume(agent: string, sid: string, cwd: string, fork = false): Promise<string> {
+export async function openResume(agent: string, sid: string, cwd: string, fork = false, account?: string): Promise<string> {
   const q = shq;
   const inner = agent === "claude"
-    ? `cd ${q(cwd)} && claude --resume ${sid}${fork ? " --fork-session" : ""}`
+    ? `cd ${q(cwd)} && ${claudeCommand(account)} --resume ${q(sid)}${fork ? " --fork-session" : ""}`
     : `cd ${q(cwd)} && codex ${fork ? "fork" : "resume"} ${sid}`;
   return await openInTerminal(inner);
 }
 
 // ---------------------------------------------------------------- 新規セッション起動
-export async function openNew(agent: string, cwd: string): Promise<string> {
-  const inner = `cd ${shq(cwd)} && ${agent === "codex" ? "codex" : "claude"}`;
+function claudeCommand(account?: string): string {
+  const config = claudeConfigDirByLabel(account);
+  // tmux サーバー側に別アカウントの環境変数が残っていても既定へ戻す。
+  return config.isDefault ? "env -u CLAUDE_CONFIG_DIR claude" : `CLAUDE_CONFIG_DIR=${shq(config.dir)} claude`;
+}
+
+export async function openNew(agent: string, cwd: string, account?: string): Promise<string> {
+  const inner = `cd ${shq(cwd)} && ${agent === "codex" ? "codex" : claudeCommand(account)}`;
   // sh() は終了コードも stderr も捨てるため、iTerm が開けなくても "ok" を
   // 返していた(GUI ログインしていないヘッドレス環境では必ず失敗する)
   return await openInTerminal(inner);
