@@ -357,6 +357,7 @@ function closeNewSheet() { $("new-bg").classList.remove("on"); }
 
 // ディレクトリを1階層開く。中身は都度取りに行く(数千件のツリーを持たない)
 async function loadTree(dir) {
+  dir = dir.replace(/\/+$/, "") || "/";
   treeDir = dir;
   treeKids = null;                 // 読み込み中
   renderNewList();
@@ -375,10 +376,10 @@ function renderNewList() {
     let html = `<div class="nitem here" data-cwd="${escAttr(treeDir)}">
         <span class="np">${esc(t("m.new.launchHere", { name: projName(treeDir) }))}</span>
       </div>`;
-    // ホームより上には行かせない(辿る意味が無いうえ迷子になりやすい)
-    if (treeDir && treeHome && treeDir !== treeHome) {
+    // ホームも通常の階層として扱い、ルート以外では親へ戻れるようにする
+    if (treeDir && treeDir !== "/") {
       const up = treeDir.slice(0, treeDir.lastIndexOf("/")) || "/";
-      html += `<div class="nitem up" data-dir="${escAttr(up)}"><span class="np">↑ ${esc(shortCwd(up))}</span></div>`;
+      html += `<div class="nitem up" data-dir="${escAttr(up)}"><span class="np">../ · ${esc(shortCwd(up))}</span></div>`;
     }
     html += treeKids.map(d =>
       `<div class="nitem" data-dir="${escAttr(d)}">

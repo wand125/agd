@@ -1869,6 +1869,7 @@ let treeKids = null;   // null = 読み込み中
 let treeHome = "";
 
 async function loadTree(dir) {
+  dir = dir.replace(/\/+$/, "") || "/";
   treeDir = dir;
   treeKids = null;
   renderNewList();
@@ -1883,7 +1884,7 @@ async function loadTree(dir) {
 function treeRows() {
   if (treeKids === null) return [];
   const rows = [{ cwd: treeDir, ageS: Infinity, here: true }];   // ここで起動
-  if (treeDir && treeHome && treeDir !== treeHome) {
+  if (treeDir && treeDir !== "/") {
     rows.push({ cwd: treeDir.slice(0, treeDir.lastIndexOf("/")) || "/", ageS: Infinity, dir: true, up: true });
   }
   // 絞り込み欄はツリーでも効かせる(候補が多いディレクトリで探しやすい)
@@ -1938,7 +1939,7 @@ function renderNewList() {
     </div>`;
     if (p.dir) return `
     <div class="proj-row ${p.up ? "up" : ""} ${sel}" data-dir="${escAttr(p.cwd)}">
-      <span>${p.up ? "↑ " + esc(shortCwd(p.cwd)) : "📁 " + esc(p.cwd.slice(p.cwd.lastIndexOf("/") + 1))}</span>
+      <span>${p.up ? "../ · " + esc(shortCwd(p.cwd)) : "📁 " + esc(p.cwd.slice(p.cwd.lastIndexOf("/") + 1))}</span>
     </div>`;
     return `
     <div class="proj-row ${sel}" data-cwd="${escAttr(p.cwd)}">
