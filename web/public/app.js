@@ -309,9 +309,31 @@ function renderCardReply(box, reply) {
   box.dataset.raw = raw;
   box.style.display = raw ? "" : "none";
   box.innerHTML = raw
-    ? `<div class="reply-label">${esc(t("card.replyLabel"))}</div>${renderMarkdown(maskText(raw))}`
+    ? `<div class="reply-label">${esc(t("card.replyLabel"))}<span class="reply-more"></span></div>${renderMarkdown(maskText(raw))}`
     : "";
   box.scrollTop = 0;
+  box.classList.remove("expanded");
+  // 箱はカードの 55% までで、長い応答は中でスクロールする。小さなカードでは数行しか
+  // 見えず「途中で切れている」ように見えた(2026-10-07)。はみ出しているときは
+  // ラベルに続きがあることを示し、クリックで画面領域を潰して全体を出す
+  if (raw) {
+    const more = box.querySelector(".reply-more");
+    const paint = () => {
+      const over = box.scrollHeight > box.clientHeight + 2 || box.classList.contains("expanded");
+      more.textContent = over ? ` · ${t(box.classList.contains("expanded") ? "card.replyCollapse" : "card.replyExpand")}` : "";
+    };
+    box.querySelector(".reply-label").onclick = (e) => {
+      e.stopPropagation();
+      box.classList.toggle("expanded");
+      paint();
+    };
+    // 描画直後は箱がまだレイアウトされておらず(高さ 0)、はみ出し判定が外れる。
+    // 箱の大きさが決まるたび(カードの並び替え・ウィンドウの伸縮も含む)に判定し直す
+    box._replyRo?.disconnect();
+    box._replyRo = new ResizeObserver(paint);
+    box._replyRo.observe(box);
+    paint();  // 既にレイアウト済みの箱(見えているタブ)はこの場で判定できる
+  }
 }
 
 function buildCard(key) {

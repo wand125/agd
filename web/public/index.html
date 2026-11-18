@@ -186,7 +186,10 @@
   .prompt-bar .btn.primary { border-color: var(--accent); background: rgba(31,111,235,.25); color: var(--fg); font-weight: 600; }
   /* 全画面 TUI で画面に収まらなかった最終応答(サーバーの web/reply.ts が付ける) */
   .card-reply { flex: none; max-height: 55%; overflow-y: auto; border-top: 1px solid var(--border); padding: 4px 10px 6px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
-  .card-reply .reply-label { font-size: 10px; color: #9aa4b2; margin-bottom: 2px; }
+  .card-reply .reply-label { font-size: 10px; color: #9aa4b2; margin-bottom: 2px; cursor: pointer; position: sticky; top: 0; background: var(--panel); }
+  .card-reply .reply-more { color: var(--accent); }
+  .card-reply.expanded { max-height: none; flex: 1; min-height: 0; }
+  .card:has(.card-reply.expanded) .screen-wrap { display: none; }  /* 全体表示中は画面を畳む */
   .card-reply pre.md-code { background: #010409; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; overflow-x: auto; }
   .screen-wrap { position: relative; flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--border); }
   .screen { font-family: "SF Mono", Menlo, monospace; font-size: 11px; line-height: 1.45; background: #010409; color: #b0bac4; padding: 8px 10px; flex: 1; overflow-y: auto; white-space: pre-wrap; word-break: break-all; min-height: 0; }
