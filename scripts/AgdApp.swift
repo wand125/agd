@@ -74,11 +74,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
     }
 
-    // Dock クリック時: 新規ウィンドウは作らず既存を前面化(閉じていたら再表示)
+    private func bringWindowToFront() {
+        guard let window = window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        // AppKit のアクティブ化処理が完了した後にも順序を確定する。
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, NSApp.isActive else { return }
+            self.window.makeKeyAndOrderFront(nil)
+            self.window.orderFrontRegardless()
+            NSLog("agd foreground: active=%d key=%d main=%d visible=%d space=%d level=%ld",
+                  NSApp.isActive ? 1 : 0, self.window.isKeyWindow ? 1 : 0,
+                  self.window.isMainWindow ? 1 : 0, self.window.isVisible ? 1 : 0,
+                  self.window.isOnActiveSpace ? 1 : 0, self.window.level.rawValue)
+        }
+    }
+
+    // Cmd+Tab などでアクティブになった場合も既存ウィンドウを前面化する。
+    func applicationDidBecomeActive(_ notification: Notification) {
+        bringWindowToFront()
+    }
+
+    // 背後や最小化されたウィンドウも hasVisibleWindows=true になり得る。
+    // Dock クリック時はこのフラグに関係なく既存ウィンドウを復帰・前面化する。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { window.makeKeyAndOrderFront(nil) }
         NSApp.activate(ignoringOtherApps: true)
-        return true
+        bringWindowToFront()
+        return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
