@@ -38,6 +38,30 @@ function tokenEq(a: string, b: string): boolean {
   return diff === 0;
 }
 
+// 401 のときに出すトークン入力画面。値はどこにも埋め込まない
+const LOGIN_HTML = (wrong: boolean) => `<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>agd</title>
+<style>
+  :root{color-scheme:light dark}
+  body{font:16px -apple-system,system-ui,sans-serif;margin:0;min-height:100vh;
+    display:flex;align-items:center;justify-content:center;background:Canvas;color:CanvasText}
+  form{width:min(360px,calc(100vw - 32px));display:flex;flex-direction:column;gap:12px}
+  h1{font-size:20px;margin:0}
+  p{margin:0;opacity:.75;font-size:14px}
+  input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #8886}
+  button{cursor:pointer}
+  .err{color:#d33;opacity:1}
+</style></head><body>
+<form method="get">
+  <h1>agd</h1>
+  <p>トークンを入力してください。このブラウザに保存され、次からは入力不要です。</p>
+  ${wrong ? '<p class="err">トークンが違います。</p>' : ""}
+  <input name="token" type="password" autocomplete="current-password" autofocus required aria-label="トークン">
+  <button type="submit">開く</button>
+</form></body></html>`;
+
 function authed(req: Request, url: URL, ip?: string): boolean {
   if (!TOKEN) return true;
   // ループバック免除は実装しない。tailscale serve のようなプロキシ経由の
@@ -74,7 +98,14 @@ export function createServer(): Bun.Serve.Options<undefined> {
       });
     }
     if (!authed(req, url, server.requestIP(req)?.address)) {
-      // ?token=... で来たら Cookie に載せ替えて以後の往復を楽にする
+      // ブラウザで画面を開いたときは、トークン入力欄を出す。
+      // 送信すると ?token=... 付きで同じ画面を開き直し、下で Cookie に保存される。
+      // ポータルなどトークン無しのリンクから来ても、一度入力すれば以後は通る。
+      if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html"))
+        return new Response(LOGIN_HTML(url.searchParams.has("token")), {
+          status: 401,
+          headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" },
+        });
       return new Response("unauthorized", {
         status: 401,
         headers: { "Content-Type": "text/plain;charset=utf-8" },
