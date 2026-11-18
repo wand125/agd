@@ -339,7 +339,7 @@ let treeHome = "";
 
 function openNewSheet() {
   const selected = sessionOf(openKey);
-  newAccount = selected?.agent === "claude" && !selected.remote ? selected.account || "main" : "main";
+  newAccount = selected?.agent === newAgent && !selected.remote ? selected.account || "main" : "main";
   $("new-bg").classList.add("on");
   paintNewAgent();
   renderNewList();
@@ -402,15 +402,21 @@ $("new-close").onclick = closeNewSheet;
 $("new-bg").onclick = (e) => { if (e.target === $("new-bg")) closeNewSheet(); };
 // トグルの見た目を現在値に合わせる(textContent を書き換えると中の2択が消える)
 function paintNewAccount() {
-  $("new-account").hidden = !agd.multiAccount || newAgent !== "claude";
+  $("new-account").hidden = !(newAgent === "codex" ? agd.codexMultiAccount : agd.multiAccount);
   $("new-account").textContent = newAccount;
 }
 $("new-account").onclick = () => {
-  const accounts = agd.accounts || ["main"];
+  const accounts = (newAgent === "codex" ? agd.codexAccounts : agd.accounts) || ["main"];
   newAccount = accounts[(accounts.indexOf(newAccount) + 1) % accounts.length];
   paintNewAccount();
 };
+let newAccountAgent = "";
 function paintNewAgent() {
+  if (newAccountAgent !== newAgent) {
+    const selected = sessionOf(openKey);
+    newAccount = selected?.agent === newAgent && !selected.remote ? selected.account || "main" : "main";
+    newAccountAgent = newAgent;
+  }
   paintNewAccount();
   $("new-agent").querySelectorAll(".opt")
     .forEach(o => o.classList.toggle("on", o.dataset.agent === newAgent));

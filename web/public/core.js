@@ -487,6 +487,8 @@ function connect() {
     }
     agd.multiAccount = !!msg.multiAccount;
     agd.accounts = msg.accounts || ["main"];
+    agd.codexMultiAccount = !!msg.codexMultiAccount;
+    agd.codexAccounts = msg.codexAccounts || ["main"];
     agd.sessions = msg.sessions || [];
     // 描画side の例外で受信ループを壊さない
     try { agd.onSnapshot?.(agd.sessions, msg.changes || []); }
@@ -533,9 +535,9 @@ async function loadConfig() {
 
 // リモートと Codex にはローカルのアカウント表示を付けない。
 function accountTag(s) {
-  return agd.multiAccount && s.sid && s.agent === "claude" && !s.remote
+  return (s.agent === "codex" ? agd.codexMultiAccount : agd.multiAccount) && s.sid && !s.remote
     ? `<span class="account-tag">${esc(s.account || "main")}</span>` : "";
 }
 function accountSuffix(s) {
-  return agd.multiAccount && s.sid && s.agent === "claude" && !s.remote ? ` · ${s.account || "main"}` : "";
+  return (s.agent === "codex" ? agd.codexMultiAccount : agd.multiAccount) && s.sid && !s.remote ? ` · ${s.account || "main"}` : "";
 }

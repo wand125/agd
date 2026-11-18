@@ -9,9 +9,37 @@ export const PORT = Number(process.env.AGD_PORT || 8787);
 
 export const HOME = homedir();
 
-export const CODEX_SESSIONS = join(HOME, ".codex", "sessions");
+export type CodexHome = { dir: string; label: string; sessions: string; index: string; prompts: string; isDefault: boolean };
 
-export const CODEX_INDEX = join(HOME, ".codex", "session_index.jsonl");
+// 明示指定では未作成のホームも含める。ログイン前は config.toml だけでも拾う。
+export const CODEX_HOMES: CodexHome[] = (() => {
+  const defaultDir = join(HOME, ".codex");
+  let extras: string[] = [];
+  if (process.env.AGD_CODEX_HOMES !== undefined) {
+    extras = process.env.AGD_CODEX_HOMES.split(":").filter(Boolean)
+      .map(p => resolve(p.replace(/^~(?=\/|$)/, HOME)));
+  } else {
+    try {
+      extras = readdirSync(HOME).filter(n => n.startsWith(".codex-")).sort()
+        .map(n => join(HOME, n)).filter(p => {
+          try { if (!statSync(p).isDirectory()) return false; } catch { return false; }
+          try { if (statSync(join(p, "sessions")).isDirectory()) return true; } catch {}
+          try { return statSync(join(p, "config.toml")).isFile(); } catch { return false; }
+        });
+    } catch {}
+  }
+  return [...new Set([defaultDir, ...extras])].map(dir => ({
+    dir, label: dir === defaultDir ? "main" : basename(dir).replace(/^\.codex-/, ""),
+    sessions: join(dir, "sessions"), index: join(dir, "session_index.jsonl"),
+    prompts: join(dir, "prompts"), isDefault: dir === defaultDir,
+  }));
+})();
+
+export function codexHomeByLabel(label?: string): CodexHome {
+  return CODEX_HOMES.find(c => c.label === label) ?? CODEX_HOMES[0];
+}
+
+export const CODEX_MULTI_ACCOUNT = CODEX_HOMES.length > 1;
 
 export type ClaudeConfigDir = { dir: string; label: string; projects: string; history: string; isDefault: boolean };
 

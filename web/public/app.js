@@ -1806,7 +1806,7 @@ let pendingSelect = null;  // 起動後、新カード出現時に選択を移�
 
 function openNew() {
   const selected = sessionOf(activeTab === "split" ? listKey : curSelKey());
-  newAccount = selected?.agent === "claude" && !selected.remote ? selected.account || "main" : "main";
+  newAccount = selected?.agent === newAgent && !selected.remote ? selected.account || "main" : "main";
   $("new-overlay").classList.add("show");
   $("new-cwd").value = "";
   newSel = 0;
@@ -1990,15 +1990,21 @@ async function resumeContinue(key) {
 // 2択そのものが消えてしまうので、クラスの付け替えだけで表す
 function paintNewAccount() {
   const button = $("new-account");
-  button.hidden = !agd.multiAccount || newAgent !== "claude";
+  button.hidden = !(newAgent === "codex" ? agd.codexMultiAccount : agd.multiAccount);
   button.textContent = newAccount;
 }
 $("new-account").onclick = () => {
-  const accounts = agd.accounts || ["main"];
+  const accounts = (newAgent === "codex" ? agd.codexAccounts : agd.accounts) || ["main"];
   newAccount = accounts[(accounts.indexOf(newAccount) + 1) % accounts.length];
   paintNewAccount();
 };
+let newAccountAgent = "";
 function paintNewAgent() {
+  if (newAccountAgent !== newAgent) {
+    const selected = sessionOf(activeTab === "split" ? listKey : curSelKey());
+    newAccount = selected?.agent === newAgent && !selected.remote ? selected.account || "main" : "main";
+    newAccountAgent = newAgent;
+  }
   paintNewAccount();
   $("new-agent-chip").querySelectorAll(".opt")
     .forEach(o => o.classList.toggle("on", o.dataset.agent === newAgent));

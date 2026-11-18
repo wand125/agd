@@ -8,7 +8,7 @@ import { statSync, existsSync } from "fs";
 import { type TmuxPane, parseTmuxPanes, TMUX_PANE_FORMAT } from "./screen";
 import { sh, osascriptResult, shStrict, runCommand } from "./proc";
 import { join } from "path";
-import { SCROLLBACK, OSASCRIPT_TIMEOUT_MS, USE_TMUX, claudeConfigDirByLabel } from "./config";
+import { SCROLLBACK, OSASCRIPT_TIMEOUT_MS, USE_TMUX, claudeConfigDirByLabel, codexHomeByLabel } from "./config";
 import { type RemoteHost } from "./remote";
 
 const TMUX_CANDIDATES = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"];
@@ -584,7 +584,7 @@ export async function openResume(agent: string, sid: string, cwd: string, fork =
   const q = shq;
   const inner = agent === "claude"
     ? `cd ${q(cwd)} && ${claudeCommand(account)} --resume ${q(sid)}${fork ? " --fork-session" : ""}`
-    : `cd ${q(cwd)} && codex ${fork ? "fork" : "resume"} ${sid}`;
+    : `cd ${q(cwd)} && ${codexCommand(account)} ${fork ? "fork" : "resume"} ${q(sid)}`;
   return await openInTerminal(inner);
 }
 
@@ -595,8 +595,14 @@ function claudeCommand(account?: string): string {
   return config.isDefault ? "env -u CLAUDE_CONFIG_DIR claude" : `CLAUDE_CONFIG_DIR=${shq(config.dir)} claude`;
 }
 
+export function codexCommand(account?: string): string {
+  const home = codexHomeByLabel(account);
+  // 起動元に別アカウントの環境変数が残っていても既定へ戻す。
+  return home.isDefault ? "env -u CODEX_HOME codex" : `CODEX_HOME=${shq(home.dir)} codex`;
+}
+
 export async function openNew(agent: string, cwd: string, account?: string): Promise<string> {
-  const inner = `cd ${shq(cwd)} && ${agent === "codex" ? "codex" : claudeCommand(account)}`;
+  const inner = `cd ${shq(cwd)} && ${agent === "codex" ? codexCommand(account) : claudeCommand(account)}`;
   // sh() は終了コードも stderr も捨てるため、iTerm が開けなくても "ok" を
   // 返していた(GUI ログインしていないヘッドレス環境では必ず失敗する)
   return await openInTerminal(inner);

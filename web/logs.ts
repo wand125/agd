@@ -4,7 +4,7 @@
 import { readdirSync, statSync, openSync, readSync, closeSync } from "fs";
 import { join } from "path";
 import { forEachLineChunk, readHead } from "./transcript";
-import { CLAUDE_CONFIG_DIRS, HOME } from "./config";
+import { CLAUDE_CONFIG_DIRS, CODEX_HOMES, HOME } from "./config";
 import { type PromptInfo, detectAskPrompt } from "./screen";
 import { type SearchHit, type RolloutMeta } from "./types";
 import { sh } from "./proc";
@@ -211,7 +211,7 @@ export async function searchLogs(q: string): Promise<SearchHit[]> {
   const files: { path: string; agent: "claude" | "codex"; account?: string; sid: string; cwd: string; mtime: number }[] =
     claudeTranscripts().map(f => ({ ...f, agent: "claude", cwd: "" }));
   for (const m of logDetection.rolloutEntries())
-    if (m.id) files.push({ path: m.path, agent: "codex", sid: m.id, cwd: m.cwd, mtime: m.mtime * 1000 });
+    if (m.id) files.push({ path: m.path, agent: "codex", account: m.account, sid: m.id, cwd: m.cwd, mtime: m.mtime * 1000 });
   files.sort((a, b) => b.mtime - a.mtime);
   const targets = files.slice(0, 250);
   // grep -liF でヒットファイルを絞る(50件ずつ並列)
@@ -272,14 +272,15 @@ export const CODEX_SLASH: [string, string][] = [
 export function customCommands(agent: string, cwd: string): [string, string][] {
   const out: [string, string][] = [];
   const dirs = agent === "codex"
-    ? [join(HOME, ".codex", "prompts")]
+    ? CODEX_HOMES.map(h => h.prompts)
     : [join(HOME, ".claude", "commands"), cwd ? join(cwd, ".claude", "commands") : ""];
   for (const d of dirs) {
     if (!d) continue;
     try {
       for (const f of readdirSync(d)) {
         if (!f.endsWith(".md")) continue;
-        out.push([`/${f.replace(/\.md$/, "")}`, "カスタムコマンド"]);
+        const name = `/${f.replace(/\.md$/, "")}`;
+        if (!out.some(c => c[0] === name)) out.push([name, "カスタムコマンド"]);
       }
     } catch {}
   }

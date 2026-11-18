@@ -10,8 +10,46 @@
 #   agd web        ブラウザダッシュボードを起動 (http://localhost:8787)
 set -uo pipefail
 
-CODEX_SESSIONS="$HOME/.codex/sessions"
-CODEX_INDEX="$HOME/.codex/session_index.jsonl"
+CODEX_HOMES=("$HOME/.codex")
+# ログイン前のホームも config.toml があれば選択肢に含める。
+if [[ "${AGD_CODEX_HOMES+x}" ]]; then
+  IFS=: read -r -a codex_extra <<< "$AGD_CODEX_HOMES"
+else
+  codex_extra=("$HOME"/.codex-*)
+fi
+for config in "${codex_extra[@]}"; do
+  [[ -n "$config" ]] || continue
+  config="${config/#\~/$HOME}"
+  config="${config%/}"
+  if [[ "${AGD_CODEX_HOMES+x}" || -d "$config/sessions" || -f "$config/config.toml" ]]; then
+    duplicate=false
+    for known in "${CODEX_HOMES[@]}"; do [[ "$known" == "$config" ]] && duplicate=true; done
+    $duplicate || CODEX_HOMES+=("$config")
+  fi
+done
+CODEX_SESSIONS=()
+for config in "${CODEX_HOMES[@]}"; do CODEX_SESSIONS+=("$config/sessions"); done
+
+codex_label() {
+  if [[ "$1" == "$HOME/.codex" ]]; then echo main
+  else local label="${1##*/}"; echo "${label#.codex-}"
+  fi
+}
+
+codex_home_for_path() {
+  local config
+  for config in "${CODEX_HOMES[@]}"; do
+    if [[ "$1" == "$config/sessions/"* ]]; then echo "$config"; return; fi
+  done
+  return 1
+}
+
+codex_name() {
+  local config=$1 sid=$2
+  [[ -f "$config/session_index.jsonl" ]] || return 0
+  jq -Rr --arg sid "$sid" 'fromjson? | select(.id == $sid) | .thread_name // empty' \
+    "$config/session_index.jsonl" | tail -1
+}
 CLAUDE_CONFIG_DIRS=("$HOME/.claude")
 # 明示指定では projects が未作成でも含め、自動探索では実在するものだけ拾う。
 if [[ "${AGD_CLAUDE_CONFIG_DIRS+x}" ]]; then
@@ -87,11 +125,14 @@ short_cwd() {
 update_rollout_cache() {
   mkdir -p "$CACHE_DIR"
   local new_files
-  if [[ -f "$ROLLOUT_CACHE" ]]; then
-    new_files=$(find "$CODEX_SESSIONS" -name "*.jsonl" -newer "$ROLLOUT_CACHE" 2>/dev/null)
-  else
-    new_files=$(find "$CODEX_SESSIONS" -name "*.jsonl" 2>/dev/null)
-  fi
+  # 新たに追加されたホームでは古い mtime のログも未登録なら取り込む。
+  new_files=$({
+    find "${CODEX_SESSIONS[@]}" -name "*.jsonl" 2>/dev/null |
+      awk -F'\t' -v cache="$ROLLOUT_CACHE" '
+        BEGIN { while ((getline line < cache) > 0) { split(line, f, "\t"); known[f[1]] = 1 } }
+        !($0 in known)'
+    [[ -f "$ROLLOUT_CACHE" ]] && find "${CODEX_SESSIONS[@]}" -name "*.jsonl" -newer "$ROLLOUT_CACHE" 2>/dev/null
+  } | sort -u)
   if [[ -z "$new_files" ]]; then touch "$ROLLOUT_CACHE"; return 0; fi
   {
     # 各ファイルの先頭行(session_meta)を単一awk+単一jqで一括パース
@@ -108,12 +149,15 @@ update_rollout_cache() {
 rollout_by_cwd() { # cwd → "path \t id"(mtime最新の1件)
   awk -F'\t' -v c="$1" '$3 == c {print $1 "\t" $2}' "$ROLLOUT_CACHE" |
   while IFS=$'\t' read -r p sid; do
-    [[ -f "$p" ]] && printf '%s\t%s\t%s\n' "$(stat -f '%m' "$p")" "$p" "$sid"
+    [[ -f "$p" ]] && codex_home_for_path "$p" >/dev/null && printf '%s\t%s\t%s\n' "$(stat -f '%m' "$p")" "$p" "$sid"
   done | sort -rn | head -1 | cut -f2-
 }
 
 rollout_by_id() { # session_id → "path \t cwd"
-  awk -F'\t' -v s="$1" '$2 == s {print $1 "\t" $3; exit}' "$ROLLOUT_CACHE"
+  awk -F'\t' -v s="$1" '$2 == s {print $1 "\t" $3}' "$ROLLOUT_CACHE" |
+  while IFS=$'\t' read -r p cwd; do
+    [[ -f "$p" ]] && codex_home_for_path "$p" >/dev/null && printf '%s\t%s\t%s\n' "$(stat -f '%m' "$p")" "$p" "$cwd"
+  done | sort -rn | head -1 | cut -f2-
 }
 
 # ---- 実行中: Claude Code (公式 agent view API) --------------------------------
@@ -168,12 +212,14 @@ list_codex_running() {
             mt=$(stat -f '%m' "$rf")
             (( t - mt < BUSY_WINDOW )) && status="busy"
             age_s=$(( t - mt ))
-            [[ -f "$CODEX_INDEX" && -n "$sid" ]] && \
-              name=$(grep "\"$sid\"" "$CODEX_INDEX" | tail -1 |
-                     jq -r '.thread_name // empty' 2>/dev/null)
+            name=$(codex_name "$(codex_home_for_path "$rf")" "$sid")
           fi
-          printf 'jump:%s:codex:%s:%s\t%s codex \t%-7s\t%s\t%s\t%s\n' \
-            "$tty" "${sid:-?}" "$cwd" "$(state_icon "$status")" "$status" \
+          local tag=""
+          if (( ${#CODEX_HOMES[@]} > 1 )) && [[ -n "$sid" ]]; then
+            tag=" [$(codex_label "$(codex_home_for_path "$rf")")]"
+          fi
+          printf 'jump:%s:codex:%s:%s\t%s codex%s\t%-7s\t%s\t%s\t%s\n' \
+            "$tty" "${sid:-?}" "$cwd" "$(state_icon "$status")" "$tag" "$status" \
             "${name:-${sid:-pid $pid}}" "$(short_cwd "$cwd")" "$(fmt_age "$age_s")"
           ;;
     esac
@@ -212,8 +258,10 @@ list_claude_recent() {
 
 list_codex_recent() {
   local running_ids=$1 t; t=$(now)
-  [[ -f "$CODEX_INDEX" ]] || return 0
-  tail -60 "$CODEX_INDEX" | jq -rs '
+  local config
+  for config in "${CODEX_HOMES[@]}"; do
+    [[ -f "$config/session_index.jsonl" ]] && tail -60 "$config/session_index.jsonl"
+  done | jq -Rrs 'split("\n") | map(fromjson?) |
     group_by(.id) | map(max_by(.updated_at)) | sort_by(.updated_at) | reverse | .[] |
     [ .id, (.thread_name // "") ] | @tsv' 2>/dev/null |
   while IFS=$'\t' read -r sid name; do
@@ -224,8 +272,12 @@ list_codex_recent() {
     rf="${hit%%$'\t'*}"; cwd="${hit#*$'\t'}"
     [[ -z "$cwd" || ! -f "$rf" ]] && continue
     mt=$(stat -f '%m' "$rf")
-    printf 'resume:codex:%s:%s\t- codex \t%-7s\t%s\t%s\t%s\n' \
-      "$sid" "$cwd" "resume" "${name:-$sid}" "$(short_cwd "$cwd")" \
+    local config tag=""
+    config=$(codex_home_for_path "$rf")
+    name=$(codex_name "$config" "$sid")
+    (( ${#CODEX_HOMES[@]} > 1 )) && tag=" [$(codex_label "$config")]"
+    printf 'resume:codex:%s:%s\t- codex%s\t%-7s\t%s\t%s\t%s\n' \
+      "$sid" "$cwd" "$tag" "resume" "${name:-$sid}" "$(short_cwd "$cwd")" \
       "$(fmt_age $(( t - mt )))"
   done | head -"$RECENT_LIMIT"
 }
@@ -294,7 +346,16 @@ open_resume() { # agent, session_id, cwd → 新しいタブ/tmuxウィンドウ
         cmd="cd ${cwd@Q} && CLAUDE_CONFIG_DIR=${config@Q} claude --resume ${sid@Q}"
       fi
       ;;
-    codex)  cmd="cd ${cwd@Q} && codex resume $sid" ;;
+    codex)
+      local hit config
+      hit=$(rollout_by_id "$sid")
+      config=$(codex_home_for_path "${hit%%$'\t'*}") || config="$HOME/.codex"
+      if [[ "$config" == "$HOME/.codex" ]]; then
+        cmd="cd ${cwd@Q} && env -u CODEX_HOME codex resume ${sid@Q}"
+      else
+        cmd="cd ${cwd@Q} && CODEX_HOME=${config@Q} codex resume ${sid@Q}"
+      fi
+      ;;
   esac
   if [[ -n "${TMUX:-}" ]]; then
     tmux new-window -c "$cwd" "$cmd"

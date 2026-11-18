@@ -3,15 +3,14 @@
 import { type RolloutMeta, type Session, type GitInfo } from "./types";
 import { readdirSync, statSync, existsSync, readFileSync, openSync, readSync, closeSync } from "fs";
 import { basename, join } from "path";
-import { CODEX_SESSIONS, CODEX_INDEX, BUSY_WINDOW_S, CLAUDE_CONFIG_DIRS, RECENT_LIMIT } from "./config";
+import { CODEX_HOMES, BUSY_WINDOW_S, CLAUDE_CONFIG_DIRS, RECENT_LIMIT } from "./config";
 import { sh } from "./proc";
 import { claudeAccountOf, claudeTranscripts, aiTitleForSid, aiTitleOf, findClaudeTranscript, askPromptForSid } from "./logs";
 import { readHead } from "./transcript";
 import { detectPrompt } from "./screen";
 
 const rolloutCache = new Map<string, RolloutMeta>(); // path → meta
-
-let lastRolloutScan = 0;
+const ignoredRollouts = new Map<string, number>(); // サブエージェントの再読込を避ける
 
 // ファイル名から作成時刻(秒)を取る。取れなければ 0
 function rolloutStartedAt(path: string): number {
@@ -21,29 +20,32 @@ function rolloutStartedAt(path: string): number {
   return new Date(+y, +mo - 1, +d, +h, +mi, +sec).getTime() / 1000;
 }
 
-function listRolloutFiles(): string[] {
-  const out: string[] = [];
-  const walk = (dir: string) => {
+function listRolloutFiles(): { path: string; account: string }[] {
+  const out: { path: string; account: string }[] = [];
+  const walk = (dir: string, account: string) => {
     let entries: string[] = [];
     try { entries = readdirSync(dir); } catch { return; }
     for (const e of entries) {
       const p = join(dir, e);
       let st; try { st = statSync(p); } catch { continue; }
-      if (st.isDirectory()) walk(p);
-      else if (e.endsWith(".jsonl")) out.push(p);
+      if (st.isDirectory()) walk(p, account);
+      else if (e.endsWith(".jsonl")) out.push({ path: p, account });
     }
   };
-  walk(CODEX_SESSIONS);
+  for (const home of CODEX_HOMES) walk(home.sessions, home.label);
   return out;
 }
 
 export async function updateRolloutCache() {
   const files = listRolloutFiles();
-  for (const p of files) {
+  const present = new Set(files.map(f => f.path));
+  for (const p of rolloutCache.keys()) if (!present.has(p)) rolloutCache.delete(p);
+  for (const p of ignoredRollouts.keys()) if (!present.has(p)) ignoredRollouts.delete(p);
+  for (const { path: p, account } of files) {
     let st; try { st = statSync(p); } catch { continue; }
     const cached = rolloutCache.get(p);
     if (cached) { cached.mtime = st.mtimeMs / 1000; continue; }
-    if (rolloutCache.size > 0 && st.mtimeMs < lastRolloutScan - 60_000 && lastRolloutScan > 0) continue;
+    if (ignoredRollouts.get(p) === st.mtimeMs) continue;
     // 先頭行のみ読む
     try {
       // 先頭行は base_instructions を含み数百KBになりうる
@@ -55,9 +57,12 @@ export async function updateRolloutCache() {
       // (source: {subagent: …})。会話ではなく承認判定のログなので、
       // カードに割り当ててはいけない。これを候補に含めていたため、
       // 別セッションのカードがサブエージェントのログを表示していた
-      if (JSON.stringify(meta?.payload?.source ?? {}).includes("subagent")) continue;
+      if (JSON.stringify(meta?.payload?.source ?? {}).includes("subagent")) {
+        ignoredRollouts.set(p, st.mtimeMs);
+        continue;
+      }
       rolloutCache.set(p, {
-        path: p,
+        path: p, account,
         id: meta?.payload?.id ?? "",
         cwd: meta?.payload?.cwd ?? "",
         mtime: st.mtimeMs / 1000,
@@ -68,12 +73,11 @@ export async function updateRolloutCache() {
       });
     } catch { /* 不完全な行は無視 */ }
   }
-  lastRolloutScan = Date.now();
 }
 
 function rolloutByCwd(cwd: string): RolloutMeta | undefined {
   let best: RolloutMeta | undefined;
-  for (const m of rolloutCache.values())
+  for (const m of rolloutEntries())
     if (m.cwd === cwd && (!best || m.mtime > best.mtime)) best = m;
   return best;
 }
@@ -93,7 +97,7 @@ function rolloutByCwd(cwd: string): RolloutMeta | undefined {
 // その sid を持つ既存カードに新プロセスの tty が載って画面が置き換わる(Ctrl+N の複製で
 // 実際に起きた)。該当なしなら undefined を返し、rollout が現れるまで pid キーで出す
 function rolloutByCwdExcluding(cwd: string, used: Set<string>, startedAt = 0, strict = false): RolloutMeta | undefined {
-  const cands = [...rolloutCache.values()].filter(m => m.cwd === cwd && !used.has(m.id));
+  const cands = [...rolloutEntries()].filter(m => m.cwd === cwd && !used.has(m.id));
   if (!cands.length) return undefined;
   if (!startedAt) return strict ? undefined : cands.reduce((a, b) => (b.mtime > a.mtime ? b : a));
 
@@ -113,36 +117,45 @@ function rolloutByCwdExcluding(cwd: string, used: Set<string>, startedAt = 0, st
 }
 
 export function rolloutById(id: string): RolloutMeta | undefined {
-  for (const m of rolloutCache.values()) if (m.id === id) return m;
+  for (const m of rolloutEntries()) if (m.id === id) return m;
   return undefined;
 }
 
 // ---------------------------------------------------------------- codex セッション名
-let codexNames = new Map<string, string>();
+const codexNames = new Map<string, string>();
+const codexNameIndexVersions = new Map<string, string>();
 
 export function loadCodexNames() {
-  if (!existsSync(CODEX_INDEX)) return;
-  try {
-    const lines = readFileSync(CODEX_INDEX, "utf8").trim().split("\n").slice(-200);
+  for (const home of CODEX_HOMES) try {
+    const st = statSync(home.index);
+    const version = `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+    if (codexNameIndexVersions.get(home.index) === version) continue;
+    // 末尾N行への制限は、更新の多い環境で古い会話の名前を消してしまう。
+    // 全件を読み、後の行の改名を優先する。変更がない間は再読込しない。
+    const lines = readFileSync(home.index, "utf8").split("\n");
     for (const l of lines) {
       try {
         const o = JSON.parse(l);
-        if (o.id && o.thread_name) codexNames.set(o.id, o.thread_name);
-      } catch {}
+        if (typeof o.id === "string" && typeof o.thread_name === "string" && o.thread_name.trim()) {
+          codexNames.set(`${home.label}:${o.id}`, o.thread_name);
+        }
+      } catch { /* 追記途中の行は次回更新時に再読込する */ }
     }
-  } catch {}
+    codexNameIndexVersions.set(home.index, version);
+  } catch { /* 一時的な読込失敗・書換えでも最後に取得できた名前を維持する */ }
 }
 
 // session_index に名前が無い codex セッション用: rollout の最初のユーザーメッセージから名前を作る
 const codexAutoNames = new Map<string, string>();
 
 export function codexNameFor(sid: string, path?: string): string {
-  const named = codexNames.get(sid);
+  const account = rolloutById(sid)?.account ?? "main";
+  const named = codexNames.get(`${account}:${sid}`);
   if (named) return named;
-  const cached = codexAutoNames.get(sid);
-  if (cached) return cached;
   const p = path ?? rolloutById(sid)?.path;
   if (!p) return sid;
+  const cached = codexAutoNames.get(p);
+  if (cached) return cached;
   try {
     const fd = openSync(p, "r");
     const buf = Buffer.alloc(262_144);
@@ -156,7 +169,7 @@ export function codexNameFor(sid: string, path?: string): string {
           : Array.isArray(pl.content) ? pl.content.map((x: any) => x.text ?? "").join(" ") : "").trim();
         if (t && !t.startsWith("<")) {  // <environment_context> や <recommended_plugins> 等のシステム注入は除外
           const name = t.replace(/\s+/g, " ").slice(0, 50);
-          codexAutoNames.set(sid, name);
+          codexAutoNames.set(p, name);
           return name;
         }
       }
@@ -458,7 +471,7 @@ export async function codexRunning(): Promise<Session[]> {
     out.push({
       key: `codex:${sid || `pid${p.pid}`}`,
       agent: "codex" as const,
-      sid,
+      sid, account: meta?.account,
       name: meta ? codexNameFor(meta.id, meta.path) : `pid ${p.pid}`,
       cwd,
       status: meta && now - meta.mtime < BUSY_WINDOW_S ? "busy" : "idle",
@@ -519,13 +532,13 @@ export function historyPrompt(sid: string): string {
 }
 
 export function codexRecent(excludeSids: Set<string>): Session[] {
-  const metas = [...rolloutCache.values()]
+  const metas = [...rolloutEntries()]
     .filter(m => m.id && m.cwd && !excludeSids.has(m.id))
     .sort((a, b) => b.mtime - a.mtime)
     .slice(0, RECENT_LIMIT);
   const now = Date.now() / 1000;
   return metas.map(m => ({
-    key: `codex:${m.id}`, agent: "codex" as const, sid: m.id,
+    key: `codex:${m.id}`, agent: "codex" as const, sid: m.id, account: m.account,
     name: codexNameFor(m.id, m.path), cwd: m.cwd,
     status: "resumable", running: false, tty: "",
     ageS: Math.max(0, Math.floor(now - m.mtime)),
@@ -636,4 +649,12 @@ export function applyPrompts(running: Session[], screens: Map<string, string>) {
   }
 }
 
-export function rolloutEntries() { return rolloutCache.values(); }
+// 移動前後や別ホームに同じ sid がある場合は、最後に更新されたログへ揃える。
+export function rolloutEntries() {
+  const latest = new Map<string, RolloutMeta>();
+  for (const m of rolloutCache.values()) {
+    const best = latest.get(m.id);
+    if (!best || m.mtime > best.mtime) latest.set(m.id, m);
+  }
+  return latest.values();
+}

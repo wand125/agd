@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------- rollout メタキャッシュ
 import { type PromptInfo } from "./screen";
 
-export type RolloutMeta = { path: string; id: string; cwd: string; mtime: number; started: number };
+export type RolloutMeta = { path: string; id: string; account: string; cwd: string; mtime: number; started: number };
 
 export type GitInfo = { branch: string; dirty: number; ahead: number; behind: number };
 
@@ -11,7 +11,7 @@ export type Session = {
   key: string;            // agent:sid
   agent: "claude" | "codex";
   sid: string;
-  account?: string;      // Claude 設定ディレクトリのラベル
+  account?: string;      // エージェントのホームのラベル
   name: string;
   title?: string;        // Claude アプリの表示名(ai-title)。あれば併記する
   cwd: string;
@@ -38,7 +38,7 @@ export type IndexTarget = { account?: string; path: string; agent: "claude" | "c
 
 // ---------------------------------------------------------------- ポーリング + WebSocket
 // reply: 全画面 TUI で画面に収まらなかった最終応答(web/reply.ts)
-export type Snapshot = { multiAccount: boolean; accounts: string[]; sessions: (Session & { screen?: string; reply?: string })[]; at: number };
+export type Snapshot = { multiAccount: boolean; accounts: string[]; codexMultiAccount: boolean; codexAccounts: string[]; sessions: (Session & { screen?: string; reply?: string })[]; at: number };
 
 // ---------------------------------------------------------------- リモート(ssh + tmux)
 // ssh は往復が読めないためメインのポーリングとは分離し、独立タイマーで

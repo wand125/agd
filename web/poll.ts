@@ -7,7 +7,7 @@ import { statSync } from "fs";
 import { join } from "path";
 import { type Snapshot, type RemoteSession, type SshAttach, type Session, type StatusChange } from "./types";
 import { type RemoteHost, remoteSessions, remoteCapture } from "./remote";
-import { getConfig, POLL_MS, MULTI_ACCOUNT, CLAUDE_CONFIG_DIRS } from "./config";
+import { getConfig, POLL_MS, MULTI_ACCOUNT, CLAUDE_CONFIG_DIRS, CODEX_MULTI_ACCOUNT, CODEX_HOMES } from "./config";
 import { psSnapshot, updateRolloutCache, loadCodexNames, claudeRunning, codexRunning, assignStableKeys, claudeRecent, codexRecent, fixZombieBusy, applyPrompts, gitInfo } from "./detect";
 import { detectPrompt } from "./screen";
 import { captureScreens, isTtyStalled, tmuxTargetForTty, isAltScreenTty } from "./terminal";
@@ -23,7 +23,7 @@ export function assetVersion(): string {
   return String(Math.floor(v));
 }
 
-let lastSnapshot: Snapshot = { sessions: [], at: 0, multiAccount: MULTI_ACCOUNT, accounts: CLAUDE_CONFIG_DIRS.map(c => c.label) };
+let lastSnapshot: Snapshot = { sessions: [], at: 0, multiAccount: MULTI_ACCOUNT, accounts: CLAUDE_CONFIG_DIRS.map(c => c.label), codexMultiAccount: CODEX_MULTI_ACCOUNT, codexAccounts: CODEX_HOMES.map(c => c.label) };
 
 const prevStatus = new Map<string, string>();
 

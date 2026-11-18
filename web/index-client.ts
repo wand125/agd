@@ -11,7 +11,7 @@ function indexTargets(): IndexTarget[] {
   const out: IndexTarget[] = claudeTranscripts().filter(f => f.mtime > cutoff)
     .map(f => ({ ...f, agent: "claude" }));
   for (const m of rolloutEntries())
-    if (m.id && m.mtime * 1000 > cutoff) out.push({ path: m.path, agent: "codex", sid: m.id, mtime: m.mtime * 1000 });
+    if (m.id && m.mtime * 1000 > cutoff) out.push({ path: m.path, agent: "codex", account: m.account, sid: m.id, mtime: m.mtime * 1000 });
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
@@ -108,7 +108,7 @@ export function enrichHits(raw: { path: string; agent: string; sid: string; mtim
       cwd = rolloutById(h.sid)?.cwd ?? "";
       name = codexNameFor(h.sid, h.path);
     }
-    return { account: h.agent === "claude" ? claudeAccountOf(h.sid) : undefined, agent: h.agent, sid: h.sid, name, cwd, mtime: h.mtime, count: h.count, snippet: h.snippet };
+    return { account: h.agent === "claude" ? claudeAccountOf(h.sid) : rolloutById(h.sid)?.account, agent: h.agent, sid: h.sid, name, cwd, mtime: h.mtime, count: h.count, snippet: h.snippet };
   });
 }
 

@@ -2,7 +2,7 @@
 // サーバー設定を生成して返し、待ち受けの開始は起動側に委ねる。
 // ---------------------------------------------------------------- HTTP サーバー
 import { join } from "path";
-import { TOKEN, PORT, BIND, READONLY, getConfig, saveConfig, HOME } from "./config";
+import { TOKEN, PORT, BIND, READONLY, getConfig, saveConfig, HOME, codexHomeByLabel, claudeConfigDirByLabel } from "./config";
 import { getSnapshot, remoteOf, remoteHostBySid, remoteHosts, remoteCacheFor, REMOTE_STALE_MS, deleteRemoteCache, pollRemotes, remoteCacheList, localTtyForRemote, remoteHostOf, addWsClient, assetVersion, removeWsClient } from "./poll";
 import { claudeAccountOf, findClaudeTranscript, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
 import { rolloutById } from "./detect";
@@ -219,8 +219,12 @@ export function createServer(): Bun.Serve.Options<undefined> {
           return Response.json({ error: "mkdir failed: " + (e?.message ?? e) }, { status: 400 });
         }
       }
-      const card = getSnapshot().sessions.find(s => s.key === cardKey && s.agent === "claude");
-      const r = await openNew(agent === "codex" ? "codex" : "claude", abs, account ?? card?.account ?? "main");
+      const localAgent = agent === "codex" ? "codex" : "claude";
+      const card = getSnapshot().sessions.find(s => s.key === cardKey && s.agent === localAgent && !s.remote);
+      const label = account ?? card?.account ?? (card?.sid
+        ? (localAgent === "codex" ? rolloutById(card.sid)?.account : claudeAccountOf(card.sid)) : undefined);
+      const resolvedAccount = (localAgent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label).label;
+      const r = await openNew(localAgent, abs, resolvedAccount);
       // 起動できなかったときは error として返す。UI 側は result しか見ないと
       // 失敗を成功として扱ってしまう
       if (r.startsWith("error")) return Response.json({ error: r.replace(/^error:\s*/, "") }, { status: 500 });
@@ -403,8 +407,9 @@ export function createServer(): Bun.Serve.Options<undefined> {
         if (rr.startsWith("error")) return Response.json({ error: rr.replace(/^error:\s*/, "") }, { status: 400 });
         return Response.json({ result: rr });
       }
-      const resolvedAccount = account ?? getSnapshot().sessions.find(s => s.agent === "claude" && !s.remote && s.sid === sid)?.account
-        ?? (agent === "claude" ? claudeAccountOf(sid) : undefined);
+      const label = account ?? getSnapshot().sessions.find(s => s.agent === agent && !s.remote && s.sid === sid)?.account
+        ?? (agent === "codex" ? rolloutById(sid)?.account : claudeAccountOf(sid));
+      const resolvedAccount = (agent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label).label;
       const r = await openResume(agent, sid, cwd, !!fork || isRunning, resolvedAccount);
       if (r.startsWith("error")) return Response.json({ error: r.replace(/^error:\s*/, "") }, { status: 500 });
       return Response.json({ result: r });
