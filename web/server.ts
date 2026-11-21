@@ -9,6 +9,7 @@ import { configureLogDetection } from "./logs";
 import { startItermHelper } from "./terminal";
 import { loadConfig, PORT, BIND, TOKEN } from "./config";
 import { remotePing } from "./remote";
+import { startMcpServer } from "./mcp/server";
 
 // ---------------------------------------------------------------- セッション収集
 export type * from "./types";
@@ -39,6 +40,7 @@ try {
 }
 
 console.log(`agd web: http://localhost:${PORT}`);
+startMcpServer();
 
 // claude agents は遅いことがあるので poll() とは別タイマーで回す。
 // 実行中は refreshClaudeRunning 内のガードで次回起動を抑えるため、

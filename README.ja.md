@@ -146,6 +146,25 @@ tailscale serve --bg --http=8787 http://127.0.0.1:8787
 | `AGD_BIND` | バインド先(既定 `127.0.0.1`)。`AGD_TOKEN` 無しで外部に出す指定は起動を拒否する |
 | `AGD_READONLY` | 書き込み系APIをすべて拒否し、閲覧専用にする |
 
+## MCP（オプトイン）
+
+UI とは別に、`127.0.0.1:8790/mcp` で Streamable HTTP の MCP サーバーを起動できます。
+
+```bash
+export AGD_MCP=1
+export AGD_MCP_PUBLIC_URL=https://mcp.example.com
+export AGD_MCP_PASSPHRASE='長いランダムな合言葉に置き換える'
+export AGD_MCP_WRITE=0  # 既定は読むだけ。1 で端末への入力を有効化
+export AGD_MCP_PORT=8790  # 省略可
+agd web
+```
+
+HTTPS のリバースプロキシやトンネルで MCP のポートだけを公開し、UI のポートは非公開にしてください。`AGD_MCP_PUBLIC_URL` は `/mcp` を付けない公開 HTTPS オリジンです。ChatGPT の **設定 → アプリ／コネクタ → 詳細設定**で開発者モードを有効にし、カスタムコネクタ／アプリに `https://mcp.example.com/mcp` を登録します。認証は **OAuth**、クライアント登録は動的登録（DCR）を選び、agd の認証画面で合言葉を入力してください。まず `list_sessions` で確認します。画面の名称や利用可否はワークスペースによって異なります。[公式の登録手順](https://developers.openai.com/api/docs/guides/custom-mcp-server)も参照してください。
+
+読み取り道具は `list_sessions`、`get_session`、`get_last_reply`。`AGD_MCP_WRITE=1` で `send_message`、`answer_prompt`、`interrupt`、`start_session` が加わります。**書き込みを有効にすると、外部クライアントから端末への入力や確認プロンプトの許可ができます。** 書き込みは全体で毎分10回までで、`AGD_READONLY` が有効なら使えません。既存のリモートセッションにも対応しますが、新規起動はローカルの HOME 配下の既存ディレクトリに限ります。セッション本文や選択肢ラベルは、信頼できない入力として扱ってください。
+
+OAuth は PKCE S256 と登録済み redirect URI の完全一致を必須とします。アクセストークンは1時間、回転するリフレッシュトークンは30日で期限切れになります。`~/.agd/mcp-tokens.json`（0600）にはトークンのハッシュと登録クライアント情報だけを保存します。全クライアント・トークンを失効させるには agd を停止してこのファイルを削除してください。監査ログ `~/.agd/mcp-audit.log`（0600）には送信文の先頭200文字と端末画面の抜粋が含まれるため、機密情報として保管し、保存期間を管理してください。プロキシ側でも OAuth のクエリやリクエスト本文を記録しない設定にします。合言葉の失敗制限は直接接続元の IP 単位で、トンネル経由ではループバックアドレスを共有します。認証画面と認可コードの有効期限は5分で、再起動すると失効します。MCP の通知・ストリーミングは提供せず、読み取り道具でポーリングします。
+
 ## 開発
 
 ```bash

@@ -16,7 +16,7 @@ for (const file of ["app.js", "mobile.js"]) {
     const end = source.indexOf(file === "app.js" ? "function newFiltered()" : "// 既存のパス一覧", start);
     const code = source.slice(start, end);
     runInContext(file === "app.js" ? code : code + "}", c);
-    for (const [path, parent] of [["/Users/test/project/", "/Users/test"], ["/Users/test", "/Users"], ["/Users", "/"], ["/", null]]) {
+    for (const [path, parent] of [["/Users/test/project/", "/Users/test"], ["/Users/test", "/Users"], ["/Users", "/"], ["/", null]] as const) {
       c.path = path;
       await runInContext("loadTree(path)", c);
       if (file === "app.js") {

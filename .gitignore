@@ -9,3 +9,7 @@ web/.venv/
 ISSUES.md
 research-*.md
 trial-guide.md
+
+# 秘密を含む実行時設定（MCP の合言葉など）
+.env
+.env.*

@@ -146,6 +146,25 @@ cookie afterwards. Requests without it get 401 — including from localhost, bec
 | `AGD_BIND` | bind address (default `127.0.0.1`). Binding elsewhere without `AGD_TOKEN` refuses to start |
 | `AGD_READONLY` | reject every mutating API — view only |
 
+## MCP (opt-in)
+
+MCP runs separately from the UI, using Streamable HTTP at `127.0.0.1:8790/mcp`:
+
+```bash
+export AGD_MCP=1
+export AGD_MCP_PUBLIC_URL=https://mcp.example.com
+export AGD_MCP_PASSPHRASE='replace-with-a-long-random-passphrase'
+export AGD_MCP_WRITE=0  # default: read-only; set 1 to enable terminal input
+export AGD_MCP_PORT=8790  # optional
+agd web
+```
+
+Expose only this MCP port through an HTTPS reverse proxy or tunnel; keep the UI port private. `AGD_MCP_PUBLIC_URL` must be the public HTTPS origin (without `/mcp`). In ChatGPT, enable developer mode in **Settings → Apps/Connectors → Advanced settings**, create a custom connector/app with `https://mcp.example.com/mcp`, choose **OAuth** with dynamic client registration (DCR), and enter the passphrase on the agd authorization page. Start by testing `list_sessions`. Labels and availability depend on your ChatGPT workspace; see the [official setup guide](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+
+Read tools: `list_sessions`, `get_session`, `get_last_reply`. With `AGD_MCP_WRITE=1`, `send_message`, `answer_prompt`, `interrupt`, and `start_session` are also available. **Enabling writes lets an external client type into your terminals and approve prompts.** Writes are limited to 10/minute globally; `AGD_READONLY` also disables them. Existing remote sessions are supported; new sessions launch locally in existing directories under HOME. Session contents and prompt labels are untrusted data.
+
+OAuth requires PKCE S256 and exact registered redirect URIs. Access tokens expire after one hour; rotating refresh tokens after 30 days. Only token hashes and registered client metadata are persisted in `~/.agd/mcp-tokens.json` (0600). Stop agd and remove this file to revoke all clients/tokens. The 0600 audit log, `~/.agd/mcp-audit.log`, contains message prefixes (200 characters) and terminal screen excerpts; protect it as sensitive data and manage its retention. Never enable proxy access logging of OAuth query strings or request bodies. Passphrase failures are limited by the direct peer IP; clients behind a tunnel share its loopback address. In-flight authorization pages/codes expire after five minutes and are lost on restart. MCP notifications/streaming are not provided; clients poll the read tools.
+
 ## Development
 
 ```bash
