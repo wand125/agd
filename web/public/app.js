@@ -662,7 +662,8 @@ $("cmd-input").onblur = () => closeCmdline();  // 外側クリックでも閉じ
 function curSelKey() {
   // 詳細ポップアップ表示中はそのセッションをコマンドの対象にする
   if ($("overlay").classList.contains("show") && detailKey) return detailKey;
-  return activeTab === "list" ? listKey : kbdKey;
+  // 分割表示も左の一覧で選んだものが対象（kbdKey はグリッド用で、分割では古いまま残る）
+  return activeTab === "list" || activeTab === "split" ? listKey : kbdKey;
 }
 // 選択セッションへ名前付きキーを送る(m: モード切替, s: 中断 など)
 // 名前付きキー(サーバーの NAMED_KEYS と揃える)。これ以外は文字として送られる
