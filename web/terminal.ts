@@ -595,14 +595,20 @@ function claudeCommand(account?: string): string {
   return config.isDefault ? "env -u CLAUDE_CONFIG_DIR claude" : `CLAUDE_CONFIG_DIR=${shq(config.dir)} claude`;
 }
 
-export function codexCommand(account?: string): string {
+export function codexCommand(account?: string, bin = "codex"): string {
   const home = codexHomeByLabel(account);
+  const b = bin === "codex" ? "codex" : shq(bin);
   // 起動元に別アカウントの環境変数が残っていても既定へ戻す。
-  return home.isDefault ? "env -u CODEX_HOME codex" : `CODEX_HOME=${shq(home.dir)} codex`;
+  return home.isDefault ? `env -u CODEX_HOME ${b}` : `CODEX_HOME=${shq(home.dir)} ${b}`;
 }
 
-export async function openNew(agent: string, cwd: string, account?: string): Promise<string> {
-  const inner = `cd ${shq(cwd)} && ${agent === "codex" ? codexCommand(account) : claudeCommand(account)}`;
+// launch は起動プリセット(launch-profiles.ts)が組み立てた実行ファイルと引数。
+// API の入力をここへ直接通さないこと(引数は shq で 1 つずつ包むが、中身はプリセット側で決める)
+export async function openNew(agent: string, cwd: string, account?: string, launch?: { bin: string; args: string[] }): Promise<string> {
+  const cmd = agent === "codex"
+    ? codexCommand(account, launch?.bin) + (launch ? launch.args.map(a => " " + shq(a)).join("") : "")
+    : claudeCommand(account);
+  const inner = `cd ${shq(cwd)} && ${cmd}`;
   // sh() は終了コードも stderr も捨てるため、iTerm が開けなくても "ok" を
   // 返していた(GUI ログインしていないヘッドレス環境では必ず失敗する)
   return await openInTerminal(inner);

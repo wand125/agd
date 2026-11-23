@@ -165,6 +165,22 @@ HTTPS のリバースプロキシやトンネルで MCP のポートだけを公
 
 OAuth は PKCE S256 と登録済み redirect URI の完全一致を必須とします。アクセストークンは1時間、回転するリフレッシュトークンは30日で期限切れになります。`~/.agd/mcp-tokens.json`（0600）にはトークンのハッシュと登録クライアント情報だけを保存します。全クライアント・トークンを失効させるには agd を停止してこのファイルを削除してください。監査ログ `~/.agd/mcp-audit.log`（0600）には送信文の先頭200文字と端末画面の抜粋が含まれるため、機密情報として保管し、保存期間を管理してください。プロキシ側でも OAuth のクエリやリクエスト本文を記録しない設定にします。合言葉の失敗制限は直接接続元の IP 単位で、トンネル経由ではループバックアドレスを共有します。認証画面と認可コードの有効期限は5分で、再起動すると失効します。MCP の通知・ストリーミングは提供せず、読み取り道具でポーリングします。
 
+## 起動プリセット
+
+`POST /api/new` と MCP の `start_session` は、任意で `profile`（名前）を受け取る。プリセットの中身は `web/launch-profiles.ts` で定義し、API からは名前しか受け取らない（引数の素通しはしない）。一覧は `GET /api/launch-profiles`。
+
+- `codex-nomcp`（Codex 専用・ローカルのみ）: `--disable plugins --disable apps -c web_search=disabled` に加え、対象ディレクトリとアカウントで `codex mcp list --json` が返す**すべての**サーバーに `-c mcp_servers.<名前>.enabled=false` を付けて起動する。最終的な引数でもう一度 `mcp list` を取り、全部が `enabled: false` でなければ起動しない（名前が安全でない・時間切れ・出力が読めないときも起動しない）。応答に `disabledMcp` を返す
+  - `-c 'mcp_servers={}'` は既存の表にマージされて効かない
+  - `-c` などの上書きがあると Codex は共有のバックグラウンドサーバーを使わず組み込みモードで動く。そのため、agd の PATH にある Codex CLI 自体が設定中のモデルに対応している必要がある。codex-cli 0.164.0 では `gpt-6.2-astra` が `model_not_found` になり、0.171.0 では動いた
+  - 組み込みの MCP（0.171 は `codex_tui`、0.164 は `codex_worktrees`）は設定では外せない。ローカル専用（スレッドと worktree の管理）だが、`list_threads` / `read_thread` で同じアカウントの別の Codex セッションを読める
+
+```sh
+curl -s -H "Authorization: Bearer $AGD_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"agent":"codex","cwd":"~/path/to/project","profile":"codex-nomcp"}' http://127.0.0.1:8787/api/new
+```
+
+起動後の確認: TUI で `/mcp` を開き、設定済みのサーバーがすべて `disabled (0 tools)` で、接続中は上の組み込みサーバーだけであることを見る。`/mcp verbose` でその道具も見られる。起動前は `codex <同じ引数> mcp list --json` で同じ確認ができる。
+
 ## 開発
 
 ```bash

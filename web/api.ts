@@ -8,6 +8,7 @@ import { claudeAccountOf, findClaudeTranscript, fileAllowedBy, searchLogs, CODEX
 import { rolloutById } from "./detect";
 import { existsSync, statSync, mkdirSync, readdirSync } from "fs";
 import { isWorkerReady, workerSearch, enrichHits, getWorkerProgress, requestSummary } from "./index-client";
+import { launchProfile, listLaunchProfiles } from "./launch-profiles";
 import { sshHostName, tmuxBin, sendKeysToTty, sendKeyToTty, openNew, sendToTty, closeTty, focusTty, tmuxTargetForTty, openRemoteAttach, openResume } from "./terminal";
 import { remoteKey, remoteNew, syncRemoteTranscript, remoteSend, remoteClose, remoteSelectPane, remoteResume } from "./remote";
 import { readTranscript, truncateEntry } from "./transcript";
@@ -232,14 +233,19 @@ export function createServer(): Bun.Serve.Options<undefined> {
       return Response.json({ result: r });
     }
     if (req.method === "POST" && url.pathname === "/api/new") {
-      const { agent, cwd, create, cardKey, account } = await req.json();
+      const { agent, cwd, create, cardKey, account, profile } = await req.json();
       const abs = String(cwd ?? "").replace(/^~(?=\/|$)/, HOME);
       if (!abs.startsWith("/")) return Response.json({ error: "invalid cwd" }, { status: 400 });
+      // 起動プリセットは名前でだけ受け取る(引数の素通しはしない)
+      const lp = profile === undefined || profile === null || profile === "" ? undefined : launchProfile(profile);
+      if (profile && !lp) return Response.json({ error: "unknown profile" }, { status: 400 });
+      if (lp && lp.agent !== agent) return Response.json({ error: `profile ${lp.name} is for ${lp.agent}` }, { status: 400 });
       // リモートセッションの複製は、そのホスト側で起こす。
       // ここでローカルの存在確認にかけると /mnt/c/... のような
       // リモートにしか無いパスが必ず invalid cwd になる
       const rmNew = remoteOf(String(cardKey ?? ""));
       if (rmNew) {
+        if (lp) return Response.json({ error: "profile is not supported for remote hosts" }, { status: 400 });
         const rr = await remoteNew(rmNew.h, agent === "codex" ? "codex" : "claude", abs);
         if (rr.startsWith("error")) return Response.json({ error: rr.replace(/^error:\s*/, "") }, { status: 400 });
         return Response.json({ result: rr });
@@ -255,11 +261,20 @@ export function createServer(): Bun.Serve.Options<undefined> {
       const label = account ?? card?.account ?? (card?.sid
         ? (localAgent === "codex" ? rolloutById(card.sid)?.account : claudeAccountOf(card.sid)) : undefined);
       const resolvedAccount = (localAgent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label).label;
-      const r = await openNew(localAgent, abs, resolvedAccount);
+      let launch: { bin: string; args: string[]; disabled: string[] } | undefined;
+      if (lp) {
+        try { launch = await lp.prepare(abs, resolvedAccount); } catch (e: any) {
+          return Response.json({ error: `profile ${lp.name}: ` + String(e?.message ?? e).slice(0, 300) }, { status: 500 });
+        }
+      }
+      const r = await openNew(localAgent, abs, resolvedAccount, launch);
       // 起動できなかったときは error として返す。UI 側は result しか見ないと
       // 失敗を成功として扱ってしまう
       if (r.startsWith("error")) return Response.json({ error: r.replace(/^error:\s*/, "") }, { status: 500 });
-      return Response.json({ result: r });
+      return Response.json(launch ? { result: r, profile: lp!.name, disabledMcp: launch.disabled } : { result: r });
+    }
+    if (req.method === "GET" && url.pathname === "/api/launch-profiles") {
+      return Response.json({ profiles: listLaunchProfiles() });
     }
     if (url.pathname === "/api/transcript") {
       const agent = url.searchParams.get("agent") ?? "";

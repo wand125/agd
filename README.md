@@ -165,6 +165,22 @@ Read tools: `list_sessions`, `get_session`, `get_last_reply`. With `AGD_MCP_WRIT
 
 OAuth requires PKCE S256 and exact registered redirect URIs. Access tokens expire after one hour; rotating refresh tokens after 30 days. Only token hashes and registered client metadata are persisted in `~/.agd/mcp-tokens.json` (0600). Stop agd and remove this file to revoke all clients/tokens. The 0600 audit log, `~/.agd/mcp-audit.log`, contains message prefixes (200 characters) and terminal screen excerpts; protect it as sensitive data and manage its retention. Never enable proxy access logging of OAuth query strings or request bodies. Passphrase failures are limited by the direct peer IP; clients behind a tunnel share its loopback address. In-flight authorization pages/codes expire after five minutes and are lost on restart. MCP notifications/streaming are not provided; clients poll the read tools.
 
+## Launch profiles
+
+`POST /api/new` and the MCP `start_session` tool accept an optional `profile` name. Profiles are defined in `web/launch-profiles.ts`; the API accepts only the name, never raw arguments. `GET /api/launch-profiles` lists them.
+
+- `codex-nomcp` (Codex only, local only): starts Codex with `--disable plugins --disable apps -c web_search=disabled` plus `-c mcp_servers.<name>.enabled=false` for **every** server that `codex mcp list --json` reports for the target directory and account. agd runs `mcp list` again with the final arguments and refuses to launch unless every server reports `enabled: false` (it also refuses on unsafe server names, timeouts or unreadable output). The response includes `disabledMcp`.
+  - `-c 'mcp_servers={}'` does not work: Codex merges it into the existing table.
+  - Command-line overrides make Codex run in embedded mode (without the shared background server), so the Codex CLI on agd's PATH itself must support your configured model. With codex-cli 0.164.0 `gpt-6.2-astra` failed with `model_not_found`; 0.171.0 worked.
+  - Built-in MCP servers (`codex_tui` on 0.171, `codex_worktrees` on 0.164) cannot be disabled through config. They are local (threads and worktrees), but `list_threads` / `read_thread` can read other Codex sessions of the same account.
+
+```sh
+curl -s -H "Authorization: Bearer $AGD_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"agent":"codex","cwd":"~/path/to/project","profile":"codex-nomcp"}' http://127.0.0.1:8787/api/new
+```
+
+Verify after launch: `/mcp` in the TUI shows every configured server as `disabled (0 tools)` and only the built-in server above as connected; `/mcp verbose` lists its tools. Before launch you can reproduce the check with `codex <same arguments> mcp list --json`.
+
 ## Development
 
 ```bash

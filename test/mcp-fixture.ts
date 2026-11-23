@@ -47,7 +47,11 @@ export function toolFixture(write = true, extra: Partial<ToolDependencies> = {})
     transcript: async () => [], capture: async () => "working",
     send: async (s, text) => { sent.push({ id: s.key, text }); return "ok(mock)"; },
     keys: async (s, keys) => { sent.push({ id: s.key, keys }); return "ok(mock)"; },
-    start: async (agent, cwd, account) => { sent.push({ agent, cwd, account }); return "ok(mock)"; },
+    start: async (agent, cwd, account, launch) => { sent.push(launch ? { agent, cwd, account, launch } : { agent, cwd, account }); return "ok(mock)"; },
+    profile: async (name, _cwd, _account) => {
+      if (name !== "codex-nomcp") throw new Error("Unknown profile");
+      return { name, agent: "codex" as const, bin: "/bin/codex", args: ["--disable", "plugins"], disabled: ["searxng"] };
+    },
     account: (_agent, label) => label ?? "main", cwd: cwd => cwd, ...extra });
   return { tools, snapshot, events, sent, audit, advance: (ms: number) => { now += ms; snapshot.at = now; } };
 }

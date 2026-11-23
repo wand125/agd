@@ -6,6 +6,7 @@ import { getSnapshot, remoteOf, remoteCacheFor, remoteHostOf } from "../poll";
 import { rolloutById } from "../detect";
 import { findClaudeTranscript } from "../logs";
 import { readTranscript, type LogEntry } from "../transcript";
+import { LAUNCH_PROFILES, launchProfile } from "../launch-profiles";
 import { captureScreens, openNew, sendToTty, sendKeyToTty, sendKeysToTty } from "../terminal";
 import { remoteCapture, remoteKey, remoteSend, syncRemoteTranscript } from "../remote";
 import { detectPrompt } from "../screen";
@@ -21,7 +22,8 @@ export type ToolDependencies = {
   capture: (session: Session) => Promise<string | undefined>;
   send: (session: Session, text: string) => Promise<string>;
   keys: (session: Session, keys: string[]) => Promise<string>;
-  start: (agent: Agent, cwd: string, account: string) => Promise<string>;
+  start: (agent: Agent, cwd: string, account: string, launch?: { bin: string; args: string[] }) => Promise<string>;
+  profile: (name: string, cwd: string, account: string) => Promise<{ name: string; agent: Agent; bin: string; args: string[]; disabled: string[] }>;
   cwd: (cwd: string) => string;
   account: (agent: Agent, label?: string) => string;
   now: () => number;
@@ -79,6 +81,11 @@ export const defaultDependencies: ToolDependencies = {
     return keys.length === 1 ? sendKeyToTty(s.tty, keys[0]) : sendKeysToTty(s.tty, keys);
   },
   start: openNew,
+  async profile(name, cwd, account) {
+    const lp = launchProfile(name);
+    if (!lp) throw new Error("Unknown profile");
+    return { name: lp.name, agent: lp.agent, ...(await lp.prepare(cwd, account)) };
+  },
   cwd: allowedCwd,
   account(agent, label) {
     const account = (agent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label);
@@ -99,7 +106,7 @@ const definitions: Tool[] = [
   { name: "send_message", description: "Send text followed by Enter. Waiting prompts must be answered with answer_prompt.", inputSchema: schema({ id, text: { type: "string", minLength: 1, maxLength: 8000 } }, ["id", "text"]), annotations: write },
   { name: "answer_prompt", description: "Answer a waiting prompt with a 1-based option number or an exact option label. May approve terminal actions.", inputSchema: schema({ id, choice: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", minLength: 1 }] } }, ["id", "choice"]), annotations: write },
   { name: "interrupt", description: "Send Escape to a running session.", inputSchema: schema({ id }, ["id"]), annotations: { ...write, idempotentHint: true } },
-  { name: "start_session", description: "Start a local session in an existing directory under HOME; no directories are created. The new session appears on the next poll.", inputSchema: schema({ agent: { type: "string", enum: ["claude", "codex"], default: "claude" }, cwd: { type: "string", minLength: 1 }, account: { type: "string", minLength: 1 } }, ["cwd"]), annotations: write },
+  { name: "start_session", description: "Start a local session in an existing directory under HOME; no directories are created. The new session appears on the next poll.", inputSchema: schema({ agent: { type: "string", enum: ["claude", "codex"], default: "claude" }, cwd: { type: "string", minLength: 1 }, account: { type: "string", minLength: 1 }, profile: { type: "string", enum: Object.keys(LAUNCH_PROFILES), description: "Optional launch preset. codex-nomcp: Codex with every MCP server, plugins, ChatGPT apps and built-in web search disabled (verified with `codex mcp list` before launch; refuses to start otherwise)" } }, ["cwd"]), annotations: write },
 ];
 const writing = new Set(["send_message", "answer_prompt", "interrupt", "start_session"]);
 
@@ -190,11 +197,14 @@ export class McpTools {
       if (args.account !== undefined && (typeof args.account !== "string" || !args.account)) throw new Error("Invalid account label");
       const cwd = this.deps.cwd(args.cwd);
       const account = this.deps.account(agent, args.account as string | undefined);
-      this.audit({ ...event, event: "write_before", before: { agent, cwd, account } });
-      const result = await this.deps.start(agent, cwd, account);
+      if (args.profile !== undefined && typeof args.profile !== "string") throw new Error("Invalid profile");
+      const profile = args.profile ? await this.deps.profile(args.profile as string, cwd, account) : undefined;
+      if (profile && profile.agent !== agent) throw new Error(`Profile ${profile.name} is for ${profile.agent}`);
+      this.audit({ ...event, event: "write_before", before: { agent, cwd, account, profile: profile?.name, disabledMcp: profile?.disabled } });
+      const result = await this.deps.start(agent, cwd, account, profile && { bin: profile.bin, args: profile.args });
       this.audit({ ...event, event: "write_after", result: result.startsWith("ok") ? "ok" : "error" });
       if (!result.startsWith("ok")) throw new Error("Terminal launch failed");
-      return { ok: true, agent, cwd, account };
+      return profile ? { ok: true, agent, cwd, account, profile: profile.name, disabledMcp: profile.disabled } : { ok: true, agent, cwd, account };
     }
     const s = this.session(args.id as string, true);
     const before = await this.deps.capture(s);
