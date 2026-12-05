@@ -8,6 +8,7 @@ import { sh } from "./proc";
 import { claudeAccountOf, claudeTranscripts, aiTitleForSid, aiTitleOf, findClaudeTranscript, askPromptForSid } from "./logs";
 import { readHead } from "./transcript";
 import { detectPrompt } from "./screen";
+import { agyConversations, agyConversationById, agyByCwd, agyNameFor, parseAgyProcess, agyVirtualPath } from "./agy";
 
 const rolloutCache = new Map<string, RolloutMeta>(); // path → meta
 const ignoredRollouts = new Map<string, number>(); // サブエージェントの再読込を避ける
@@ -543,6 +544,100 @@ export function codexRecent(excludeSids: Set<string>): Session[] {
     status: "resumable", running: false, tty: "",
     ageS: Math.max(0, Math.floor(now - m.mtime)),
   }));
+}
+
+// エージェントごとの会話ログの場所。agy は実ファイルではなく仮想パス(<db>#<id>)を返す
+export function transcriptPathFor(agent: string, sid: string): string | null {
+  if (!sid) return null;
+  if (agent === "claude") return findClaudeTranscript(sid);
+  if (agent === "agy") return agyConversationById(sid) ? agyVirtualPath(sid) : null;
+  return rolloutById(sid)?.path ?? null;
+}
+
+// ---------------------------------------------------------------- Antigravity CLI(agy)
+// agy は Go の単体バイナリなので、ps の実行ファイル名で拾える。会話は
+// conversation_summaries.db から、`--conversation <id>` があればそれ、無ければ
+// 作業フォルダと起動時刻で突き合わせる(codex の rollout 逆引きと同じ考え方)
+const agyCwdCache = new Map<number, string>();
+
+export function agyProcesses(psOut: string): { pid: number; tty: string; age: number; conversation: string }[] {
+  const out: { pid: number; tty: string; age: number; conversation: string }[] = [];
+  for (const l of psOut.split("\n")) {
+    const m = l.trim().match(/^(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
+    if (!m || m[3] === "??") continue;   // 対話セッションは必ず端末に紐づく
+    const p = parseAgyProcess(m[4].split(/\s+/));
+    if (!p) continue;
+    out.push({ pid: Number(m[1]), tty: m[3], age: etimeSec(m[2]), conversation: p.conversation ?? "" });
+  }
+  return out;
+}
+
+export async function agyRunning(): Promise<Session[]> {
+  const procs = agyProcesses(await psSnapshot());
+  if (!procs.length) return [];
+  const unknown = procs.map(p => p.pid).filter(pid => !agyCwdCache.has(pid));
+  if (unknown.length) {
+    const lsofOut = await sh(["lsof", "-a", "-p", unknown.join(","), "-d", "cwd", "-Fpn"]);
+    let cur = 0;
+    for (const l of lsofOut.split("\n")) {
+      if (l.startsWith("p")) cur = Number(l.slice(1));
+      else if (l.startsWith("n")) agyCwdCache.set(cur, l.slice(1));
+    }
+    for (const pid of unknown) if (!agyCwdCache.has(pid)) agyCwdCache.set(pid, "");
+  }
+  if (agyCwdCache.size > 200) {
+    const alive = new Set(procs.map(p => p.pid));
+    for (const pid of agyCwdCache.keys()) if (!alive.has(pid)) agyCwdCache.delete(pid);
+  }
+  const now = Date.now() / 1000;
+  const out: Session[] = [];
+  // 1 つの tty には 1 セッション。新しいプロセスから会話を割り当てる
+  const byTty = new Map<string, typeof procs[number]>();
+  for (const p of procs) {
+    const cur = byTty.get(p.tty);
+    if (!cur || p.age < cur.age) byTty.set(p.tty, p);
+  }
+  const uniq = [...byTty.values()].sort((a, b) => a.age - b.age);
+  const claimed = new Set(uniq.map(p => p.conversation).filter(Boolean));
+  const seen = new Set<string>();
+  for (const p of uniq) {
+    const cwd = agyCwdCache.get(p.pid);
+    if (!cwd) continue;
+    const startedAt = now - p.age;
+    const excl = new Set([...seen, ...claimed]);
+    if (p.conversation) excl.delete(p.conversation);
+    const conv = (p.conversation ? agyConversationById(p.conversation) : undefined) ?? agyByCwd(cwd, startedAt, excl);
+    const sid = conv?.id ?? p.conversation;
+    if (sid && seen.has(sid)) continue;
+    if (sid) seen.add(sid);
+    out.push({
+      key: `agy:${sid || `pid${p.pid}`}`,
+      agent: "agy" as const,
+      sid,
+      name: sid ? agyNameFor(sid) : `pid ${p.pid}`,
+      cwd,
+      // 状態は agy 自身の記録(実行中か)を優先し、無ければ更新時刻で見る
+      status: conv && (conv.busy || now - conv.mtime < BUSY_WINDOW_S) ? "busy" : "idle",
+      running: true,
+      tty: p.tty,
+      pid: p.pid,
+      ageS: conv ? Math.max(0, Math.floor(now - conv.mtime)) : 0,
+    });
+  }
+  return out;
+}
+
+export function agyRecent(excludeSids: Set<string>): Session[] {
+  const now = Date.now() / 1000;
+  return agyConversations()
+    .filter(c => c.cwd && !excludeSids.has(c.id))
+    .slice(0, RECENT_LIMIT)
+    .map(c => ({
+      key: `agy:${c.id}`, agent: "agy" as const, sid: c.id,
+      name: c.title || c.id.slice(0, 8), cwd: c.cwd,
+      status: "resumable", running: false, tty: "",
+      ageS: Math.max(0, Math.floor(now - c.mtime)),
+    }));
 }
 
 // ---------------------------------------------------------------- git 情報(15秒キャッシュ)

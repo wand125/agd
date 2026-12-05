@@ -8,7 +8,7 @@ import { join } from "path";
 import { type Snapshot, type RemoteSession, type SshAttach, type Session, type StatusChange } from "./types";
 import { type RemoteHost, remoteSessions, remoteCapture } from "./remote";
 import { getConfig, POLL_MS, MULTI_ACCOUNT, CLAUDE_CONFIG_DIRS, CODEX_MULTI_ACCOUNT, CODEX_HOMES } from "./config";
-import { psSnapshot, updateRolloutCache, loadCodexNames, claudeRunning, codexRunning, assignStableKeys, claudeRecent, codexRecent, fixZombieBusy, applyPrompts, gitInfo } from "./detect";
+import { psSnapshot, updateRolloutCache, loadCodexNames, claudeRunning, codexRunning, agyRunning, assignStableKeys, claudeRecent, codexRecent, agyRecent, fixZombieBusy, applyPrompts, gitInfo } from "./detect";
 import { detectPrompt } from "./screen";
 import { captureScreens, isTtyStalled, tmuxTargetForTty, isAltScreenTty } from "./terminal";
 import { fullscreenReply, pruneReplyCache } from "./reply";
@@ -163,10 +163,11 @@ export async function poll() {
     // agents の取得は別タイマーで行い、登録前のプロセスだけ ps から補う
     const cr = await claudeRunning();
     const xr = await codexRunning();
-    const running = [...cr, ...xr, ...remoteCacheList()];
+    const ar = await agyRunning();
+    const running = [...cr, ...xr, ...ar, ...remoteCacheList()];
     assignStableKeys(running);
     const runningSids = new Set(running.map(s => s.sid));
-    const recents = [...claudeRecent(runningSids), ...codexRecent(runningSids)]
+    const recents = [...claudeRecent(runningSids), ...codexRecent(runningSids), ...agyRecent(runningSids)]
       .filter(s => !runningSids.has(s.sid));
     fixZombieBusy(running);
     const screens = await captureScreens(running.map(s => s.tty));

@@ -7,9 +7,12 @@ export type RolloutMeta = { path: string; id: string; account: string; cwd: stri
 
 export type GitInfo = { branch: string; dirty: number; ahead: number; behind: number };
 
+// エージェントの種類。増やすときは grep "Agent" で分岐を洗う
+export type Agent = "claude" | "codex" | "agy";
+
 export type Session = {
   key: string;            // agent:sid
-  agent: "claude" | "codex";
+  agent: Agent;
   sid: string;
   account?: string;      // エージェントのホームのラベル
   name: string;
@@ -34,7 +37,7 @@ export type Session = {
 // ---------------------------------------------------------------- 横断ログ検索
 export type SearchHit = { account?: string; agent: string; sid: string; name: string; cwd: string; mtime: number; count: number; snippet: string };
 
-export type IndexTarget = { account?: string; path: string; agent: "claude" | "codex"; sid: string; mtime: number };
+export type IndexTarget = { account?: string; path: string; agent: Agent; sid: string; mtime: number };
 
 // ---------------------------------------------------------------- ポーリング + WebSocket
 // reply: 全画面 TUI で画面に収まらなかった最終応答(web/reply.ts)

@@ -534,10 +534,18 @@ async function loadConfig() {
 }
 
 // リモートと Codex にはローカルのアカウント表示を付けない。
+// 新規起動のエージェント切り替え(Tab)で巡回する順
+const AGENTS = ["claude", "codex", "agy"];
+function nextAgent(a) { return AGENTS[(AGENTS.indexOf(a) + 1) % AGENTS.length]; }
+
+// agy には複数アカウントの仕組みが無い
+function multiAccountFor(agent) {
+  return agent === "agy" ? false : agent === "codex" ? agd.codexMultiAccount : agd.multiAccount;
+}
 function accountTag(s) {
-  return (s.agent === "codex" ? agd.codexMultiAccount : agd.multiAccount) && s.sid && !s.remote
+  return multiAccountFor(s.agent) && s.sid && !s.remote
     ? `<span class="account-tag">${esc(s.account || "main")}</span>` : "";
 }
 function accountSuffix(s) {
-  return (s.agent === "codex" ? agd.codexMultiAccount : agd.multiAccount) && s.sid && !s.remote ? ` · ${s.account || "main"}` : "";
+  return multiAccountFor(s.agent) && s.sid && !s.remote ? ` · ${s.account || "main"}` : "";
 }

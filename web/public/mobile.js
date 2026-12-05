@@ -403,7 +403,7 @@ $("new-close").onclick = closeNewSheet;
 $("new-bg").onclick = (e) => { if (e.target === $("new-bg")) closeNewSheet(); };
 // トグルの見た目を現在値に合わせる(textContent を書き換えると中の2択が消える)
 function paintNewAccount() {
-  $("new-account").hidden = !(newAgent === "codex" ? agd.codexMultiAccount : agd.multiAccount);
+  $("new-account").hidden = newAgent === "agy" || !(newAgent === "codex" ? agd.codexMultiAccount : agd.multiAccount);
   $("new-account").textContent = newAccount;
 }
 $("new-account").onclick = () => {
@@ -425,7 +425,7 @@ function paintNewAgent() {
 $("new-agent").onclick = (e) => {
   const opt = e.target.closest(".opt");
   // 片方を直接押したらそれを選ぶ。枠の余白なら切り替え
-  newAgent = opt ? opt.dataset.agent : (newAgent === "claude" ? "codex" : "claude");
+  newAgent = opt ? opt.dataset.agent : nextAgent(newAgent);
   paintNewAgent();
 };
 $("new-tabs").onclick = (e) => {

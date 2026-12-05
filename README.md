@@ -146,6 +146,47 @@ cookie afterwards. Requests without it get 401 — including from localhost, bec
 | `AGD_BIND` | bind address (default `127.0.0.1`). Binding elsewhere without `AGD_TOKEN` refuses to start |
 | `AGD_READONLY` | reject every mutating API — view only |
 
+## Antigravity CLI (agy)
+
+Like Claude Code and Codex, running `agy` sessions appear in the list with their screen, key sending, jump, new session (press Tab in the new-session palette to pick agy) and resume (`agy --conversation <id>`).
+
+- Conversations are read (read-only) from `~/.gemini/antigravity-cli/conversation_summaries.db` (`AGD_AGY_HOME` to override). Messages are rebuilt from its search table, so the log shows messages but not tool calls
+- A running process is matched to its conversation by `--conversation` when given, otherwise by working directory and start time
+- agy has no fork, so duplicating a running session resumes the same conversation
+
+## LLM for summaries
+
+The one-line card summaries are made with `claude -p --model haiku` by default. If you point agd at a local OpenAI-compatible `/chat/completions` server, the "One-line summary" setting in the settings screen (⚙) switches between Claude and the local model ("Off" stops summaries). The choice is saved in the config file.
+
+```bash
+export AGD_SUMMARY_URL=http://127.0.0.1:11434/v1   # Ollama
+export AGD_SUMMARY_MODEL=gemma4:12b                 # both URL and model are required
+export AGD_SUMMARY_BACKEND=local                    # default before you choose in the UI (claude if unset)
+agd web
+```
+
+- Reasoning models may return an empty answer, so requests carry `reasoning_effort: "none"`. Set `AGD_SUMMARY_REASONING=` (empty) to omit it
+- Summaries are stored in `~/.cache/agd/summaries.db`, so they survive when `search.db` is rebuilt after hitting its size cap
+
+## Translation (opt-in)
+
+When a card's content is in English, a "訳" button appears in its header and toggles between the original and a translation made by a local LLM.
+It is enabled only when you point agd at an OpenAI-compatible `/chat/completions` server (Ollama, llama.cpp, LM Studio, ...); the text is sent only to that server.
+
+```bash
+export AGD_TRANSLATE_URL=http://127.0.0.1:11434/v1   # Ollama
+export AGD_TRANSLATE_MODEL=hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M  # default
+export AGD_TRANSLATE_TARGET=ja                        # default
+agd web
+```
+
+- In the detail view (including the right side of the split view), the header button translates the terminal screen, and each English reply in the conversation log gets its own button at the top right
+- It translates the full-screen TUI's last reply when there is one, otherwise the terminal screen text. Code blocks are kept as they are
+- The translation is a snapshot from when you pressed the button; if the content changes, a "translate again" link appears
+- Models whose name contains `plamo` get the PLaMo Translate settings line; other models get a plain "output only the translation" instruction
+- PLaMo Translate is under the PLaMo Community License; check its terms before commercial use
+- The feature lives in `web/translate.ts` (server) and `web/public/translate.js` (UI). When disabled, the UI file is not loaded. To remove it, delete those two files and the few lines mentioning `translate` in `api.ts` and `app.js`
+
 ## MCP (opt-in)
 
 MCP runs separately from the UI, using Streamable HTTP at `127.0.0.1:8790/mcp`:

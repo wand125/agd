@@ -89,7 +89,7 @@ export const OSASCRIPT_TIMEOUT_MS = 3000;
 // ---------------------------------------------------------------- 設定 + macOS 通知
 const CONFIG_PATH = join(HOME, ".cache", "agd", "config.json");
 
-let config: { macNotify: boolean; summarize?: boolean; remotes?: RemoteHost[] } =
+let config: { macNotify: boolean; summarize?: boolean; summarizeBackend?: "claude" | "local"; remotes?: RemoteHost[] } =
   { macNotify: false, summarize: true, remotes: [] };
 
 export async function saveConfig() { try { await Bun.write(CONFIG_PATH, JSON.stringify(config)); } catch {} }

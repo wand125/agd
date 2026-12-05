@@ -89,7 +89,14 @@ export function createMcpHandler({ oauth, tools, audit, port = 8790 }: { oauth: 
         client = registered.client_id;
         response = json({ ...registered, grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }, 201);
       } else if (req.method === "GET" && url.pathname === "/authorize") {
-        response = new Response(oauth.authorizationPage(url.searchParams, ip), { headers: { ...HEADERS, "Content-Type": "text/html;charset=utf-8" } });
+        const page = oauth.authorizationPage(url.searchParams, ip);
+        // Chrome は form 送信後のリダイレクト先にも form-action を適用する。'self' だけだと
+        // 303 で client へ戻れないので、登録済みと検証された redirect_uri の origin だけ足す
+        const target = new URL(url.searchParams.get("redirect_uri")!).origin;
+        const csp = HEADERS["Content-Security-Policy"].replace("form-action 'self'", `form-action 'self' ${target}`);
+        // no-referrer のページからの form POST は Origin: null になり、上の Origin 検査で弾かれる。
+        // same-origin なら同一オリジンには正しい Origin が付き、外部へは referrer を送らない
+        response = new Response(page, { headers: { ...HEADERS, "Content-Security-Policy": csp, "Referrer-Policy": "same-origin", "Content-Type": "text/html;charset=utf-8" } });
       } else if (req.method === "POST" && ["/authorize", "/token"].includes(url.pathname)) {
         if (req.headers.get("content-type")?.split(";")[0].trim() !== "application/x-www-form-urlencoded") throw new OAuthError("invalid_request");
         const params = new URLSearchParams(await readBody(req));

@@ -2,7 +2,7 @@
 // SQLite の同期操作や巨大トランスクリプトのパースをメインスレッド(HTTP/ポーリング)から
 // 完全に隔離する。メインとはメッセージでやりとりする:
 //   受信: {type:"reindex", targets} / {type:"search", id, q} /
-//         {type:"summarize", key, path, agent, force}
+//         {type:"summarize", key, path, agent, force, backend}
 //   送信: {type:"ready"} {type:"progress", done, total} {type:"searchResult", id, hits}
 //         {type:"summariesAll", list} {type:"summary", key, text} {type:"log", msg}
 import { Database } from "bun:sqlite";
@@ -10,6 +10,8 @@ import { statSync, rmSync, mkdirSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
 import { forEachLineChunk, parseClaudeLines, parseCodexLines, readTranscript, type LogEntry } from "./transcript";
+import { runSummary, SUMMARY_BACKENDS, type SummaryBackend } from "./summarizer";
+import type { Agent } from "./types";
 
 declare const self: Worker;
 
@@ -53,7 +55,7 @@ db.run(`CREATE INDEX IF NOT EXISTS entries_path ON entries(path)`);
 db.run(`CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(text, content='entries', content_rowid='id', tokenize='trigram')`);
 db.run(`CREATE TABLE IF NOT EXISTS summaries (key TEXT PRIMARY KEY, entry_count INTEGER, text TEXT, updated_at INTEGER)`);
 
-type IndexTarget = { path: string; agent: "claude" | "codex"; sid: string; mtime: number };
+type IndexTarget = { path: string; agent: Agent; sid: string; mtime: number };
 let indexReady = false;
 
 // FTS の 'rebuild' は全テーブル同期再構築で長時間ブロックするため使用禁止。
@@ -69,7 +71,31 @@ function dropFileFromIndex(path: string) {
   tx();
 }
 
+// agy の会話は SQLite の中にあり、行単位の追記読みができない。会話は小さいので、
+// 更新時刻(offset 欄に入れておく)が変わったら丸ごと入れ直す
+function indexAgy(t: IndexTarget) {
+  const row = db.query(`SELECT offset FROM files WHERE path = ?`).get(t.path) as { offset: number } | null;
+  const stamp = Math.floor(t.mtime);
+  if (row?.offset === stamp) return;
+  try {
+    const parsed = readTranscript(t.path, "agy");
+    dropFileFromIndex(t.path);
+    const insE = db.prepare(`INSERT INTO entries(path, idx, role, ts, text) VALUES(?, ?, ?, ?, ?)`);
+    const insF = db.prepare(`INSERT INTO entries_fts(rowid, text) VALUES(?, ?)`);
+    db.transaction(() => {
+      parsed.forEach((e, i) => {
+        const text = e.text.slice(0, INDEX_TEXT_CAP);
+        const r = insE.run(t.path, i, e.role, e.ts ?? "", text);
+        insF.run(Number(r.lastInsertRowid), text);
+      });
+      db.run(`INSERT INTO files(path, offset, agent, sid) VALUES(?, ?, ?, ?)
+              ON CONFLICT(path) DO UPDATE SET offset = excluded.offset`, [t.path, stamp, t.agent, t.sid]);
+    })();
+  } catch {}
+}
+
 function indexFile(t: IndexTarget) {
+  if (t.agent === "agy") return indexAgy(t);
   let st;
   try { st = statSync(t.path); } catch { return; }
   const row = db.query(`SELECT offset FROM files WHERE path = ?`).get(t.path) as { offset: number } | null;
@@ -174,25 +200,30 @@ function searchIndex(q: string): { path: string; agent: string; sid: string; mti
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
-// ---- LLM 1行要約(claude -p / haiku)。直列キュー ----
+// ---- LLM 1行要約。直列キュー ----
+// 要約は検索用 DB とは別のファイルに置く。検索用 DB は大きさの上限を超えると
+// 起動時に丸ごと作り直すので、同じファイルだと要約まで消えていた(2026-12-02)
+const SUM_DB_PATH = join(HOME, ".cache", "agd", "summaries.db");
+const sumDb = new Database(SUM_DB_PATH);
+sumDb.run("PRAGMA journal_mode = WAL");
+sumDb.run(`CREATE TABLE IF NOT EXISTS summaries (key TEXT PRIMARY KEY, entry_count INTEGER, text TEXT, updated_at INTEGER)`);
+// 以前の置き場所(search.db)に残っている要約を引き継ぐ。新しい側にあるものは上書きしない
+try {
+  const old = db.query(`SELECT key, entry_count, text, updated_at FROM summaries`).all() as any[];
+  const ins = sumDb.prepare(`INSERT OR IGNORE INTO summaries(key, entry_count, text, updated_at) VALUES(?, ?, ?, ?)`);
+  sumDb.transaction(() => { for (const r of old) ins.run(r.key, r.entry_count, r.text, r.updated_at); })();
+  if (old.length) db.run(`DELETE FROM summaries`);
+} catch {}
+
 const summaries = new Map<string, { entryCount: number; text: string }>();
-for (const r of db.query(`SELECT key, entry_count, text FROM summaries`).all() as any[])
+for (const r of sumDb.query(`SELECT key, entry_count, text FROM summaries`).all() as any[])
   summaries.set(r.key, { entryCount: r.entry_count, text: r.text });
 postMessage({ type: "summariesAll", list: [...summaries.entries()].map(([key, v]) => ({ key, text: v.text })) });
 
-const sumQueue: { key: string; path: string; agent: "claude" | "codex"; force: boolean }[] = [];
+type SumJob = { key: string; path: string; agent: Agent; force: boolean; backend: SummaryBackend };
+const sumQueue: SumJob[] = [];
 const sumQueued = new Set<string>();
 let sumRunning = false;
-let summarizerAvailable: boolean | undefined;
-
-async function shOut(cmd: string[], input?: string): Promise<string> {
-  try {
-    const p = Bun.spawn(cmd, { stdin: input ? new TextEncoder().encode(input) : undefined, stderr: "ignore" });
-    const out = await new Response(p.stdout).text();
-    await p.exited;
-    return out;
-  } catch { return ""; }
-}
 
 async function runSumQueue() {
   if (sumRunning) return;
@@ -207,10 +238,7 @@ async function runSumQueue() {
   } finally { sumRunning = false; }
 }
 
-async function summarizeOne(job: { key: string; path: string; agent: "claude" | "codex"; force: boolean }) {
-  if (summarizerAvailable === undefined)
-    summarizerAvailable = !!(await shOut(["sh", "-c", "command -v claude"])).trim();
-  if (!summarizerAvailable) return;
+async function summarizeOne(job: SumJob) {
   const entries = readTranscript(job.path, job.agent);
   if (!entries.length) return;
   const prev = summaries.get(job.key);
@@ -227,11 +255,11 @@ async function summarizeOne(job: { key: string; path: string; agent: "claude" | 
 ${body}
 ---
 現在の状況を日本語1行(60字以内)で要約してください。何の作業をしていて、直近の結果・エラー・確認待ち事項があれば含めること。出力は要約文のみ。`;
-  const out = (await shOut(["claude", "-p", "--model", "haiku", "--no-session-persistence"], prompt)).trim();
+  const out = await runSummary(job.backend, prompt);
   if (!out || out.length > 200) return;
   const text = out.split("\n")[0];
   summaries.set(job.key, { entryCount: entries.length, text });
-  db.run(`INSERT INTO summaries(key, entry_count, text, updated_at) VALUES(?, ?, ?, ?)
+  sumDb.run(`INSERT INTO summaries(key, entry_count, text, updated_at) VALUES(?, ?, ?, ?)
           ON CONFLICT(key) DO UPDATE SET entry_count = excluded.entry_count, text = excluded.text, updated_at = excluded.updated_at`,
     [job.key, entries.length, text, Date.now()]);
   postMessage({ type: "summary", key: job.key, text });
@@ -248,7 +276,7 @@ self.onmessage = (e: MessageEvent) => {
     else if (m.type === "summarize") {
       if (sumQueued.has(m.key)) return;
       sumQueued.add(m.key);
-      sumQueue.push({ key: m.key, path: m.path, agent: m.agent, force: !!m.force });
+      sumQueue.push({ key: m.key, path: m.path, agent: m.agent, force: !!m.force, backend: SUMMARY_BACKENDS.includes(m.backend) ? m.backend : "claude" });
       void runSumQueue();
     }
   } catch (err: any) {

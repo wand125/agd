@@ -73,7 +73,7 @@ function followSelection() {
 let page = Number(localStorage.getItem("agd-page")) || 0;  // 表示ページ(リロード後も復元)
 let activeTab = localStorage.getItem("agd-tab") || "grid";   // grid | list | split
 const screenScrolled = new Set(); // 手動スクロール中(自動追従を止める)カードのkey
-const filters = { waiting: true, busy: true, idle: true, claude: true, codex: true };
+const filters = { waiting: true, busy: true, idle: true, claude: true, codex: true, agy: true };
 const PER_PAGE_LAYOUT = { 1: [1, 1], 2: [2, 1], 4: [2, 2], 6: [3, 2], 9: [3, 3], 12: [4, 3] };
 
 // ---------------- ユーティリティ ----------------
@@ -147,14 +147,55 @@ $("notify-toggle").onchange = async (e) => {
 };
 fetch("/api/config").then(r => r.json()).then(c => {
   $("mac-notify-toggle").checked = !!c.macNotify;
+  const sm = $("summary-mode");
+  sm.querySelector('option[value="local"]').hidden = !(c.summaryBackends || []).includes("local");
+  sm.value = c.summarize === false ? "off" : (c.summarizeBackend || "claude");
+  agd.serverConfig = c;
+  paintSettingsNotes();
   agd.pathStrip = c.pathStrip || "";
   // ポートフォワード越しに見ているとき、attach コマンドの ssh 先に使う
   window.agdSshHost = c.sshHost || "";
   // ssh の非対話実行は PATH が細く素の "tmux" では届かないので絶対パスで呼ぶ
   window.agdTmuxBin = c.tmuxBin || "tmux";
+  // 翻訳はオプトインのモジュール。サーバーで有効なときだけ translate.js を読み込む
+  if (c.translate && !window.agdTranslate) {
+    const sc = document.createElement("script");
+    sc.src = "/translate.js";
+    sc.onload = () => { window.agdTranslate?.init(c.translate); render(); };
+    document.head.appendChild(sc);
+  }
   render();
 });
 $("mac-notify-toggle").onchange = (e) => api("/api/config", { macNotify: e.target.checked });
+// ---------------- 設定画面 ----------------
+// 通知・要約・翻訳の設定はトップに置かず、ヘッダーの ⚙ から開く画面にまとめる
+function openSettings() { paintSettingsNotes(); $("settings-overlay").classList.add("show"); }
+function closeSettings() { $("settings-overlay").classList.remove("show"); }
+$("settings-btn").onclick = openSettings;
+$("settings-overlay").onclick = (e) => { if (e.target === $("settings-overlay")) closeSettings(); };
+function keySettings(e) {
+  if (!$("settings-overlay").classList.contains("show")) return false;
+  if (e.key === "Escape" || e.key === "q") { e.preventDefault(); closeSettings(); }
+  return true;  // 開いている間は、裏のカードにキーを渡さない
+}
+function paintSettingsNotes() {
+  const c = agd.serverConfig || {};
+  const v = $("summary-mode").value;
+  const avail = c.summaryBackends || ["claude"];
+  const notes = [];
+  if (!avail.includes("local")) notes.push(t("settings.localHint"));
+  $("settings-summary-note").textContent = notes.join("\n");
+  $("settings-summary-note").style.whiteSpace = "pre-line";
+  $("settings-translate").textContent = c.translate
+    ? t("settings.translateOn", { target: c.translate.target, model: c.translate.model || "" })
+    : t("settings.translateOff");
+}
+// 要約に使う LLM(Claude / ローカル)と、要約そのものの オン・オフ
+$("summary-mode").onchange = (e) => {
+  const v = e.target.value;
+  api("/api/config", v === "off" ? { summarize: false } : { summarize: true, summarizeBackend: v });
+  paintSettingsNotes();
+};
 function handleChange(c) {
   if (!$("notify-toggle").checked) return;
   if (c.from === "busy" && (c.to === "waiting" || c.to === "idle")) {
@@ -296,6 +337,7 @@ function renderGrid() {
       if (!screenScrolled.has(s.key)) scr.scrollTop = scr.scrollHeight;
     }
     el.querySelector(".latest-btn").style.display = screenScrolled.has(s.key) ? "" : "none";
+    window.agdTranslate?.render(el, s);  // 翻訳モジュール(有効なときだけ読み込まれる)
   });
   for (const [key, el] of existing) if (!seen.has(key)) el.remove();
   $("empty").style.display = filtered.length ? "none" : "";
@@ -1512,6 +1554,7 @@ function keyGrid(e) {
 
 // 上から順に試し、最初に処理したハンドラで打ち切る
 const KEY_HANDLERS = [
+  keySettings,  // 設定画面
   keyPalette,   // モーダル類は最優先
   keyAttach,
   keyHelp,
@@ -1579,6 +1622,7 @@ async function openDetail(key) {
   $("d-latest").style.display = "none";
   setScreen($("d-screen"), s.screen ?? t("detail.screenUnavailable"));
   $("d-screen").scrollTop = $("d-screen").scrollHeight;
+  window.agdTranslate?.render($("detail"), s);  // 翻訳モジュール(分割表示の右側・詳細画面)
   $("d-jump").style.display = s.tty || s.remote ? "" : "none";
   $("d-jump").onclick = () => jump(key);
   renderPromptBar($("d-prompt"), s);
@@ -1594,6 +1638,7 @@ async function openDetail(key) {
         if (!detailScrolled) $("d-screen").scrollTop = $("d-screen").scrollHeight;
       }
       renderPromptBar($("d-prompt"), cur);
+      window.agdTranslate?.render($("detail"), cur);
       loadSubagents(cur);
       loadLog(cur, false);
     }
@@ -1715,6 +1760,7 @@ function renderLog(force) {
       }
     };
   });
+  window.agdTranslate?.decorateLog(log, logEntries);  // 翻訳モジュール(英語の応答に「訳」)
   if (detailSel >= logEntries.length) detailSel = logEntries.length - 1;
   updateDetailSel(false);
   if (force || nearBottom) log.scrollTop = log.scrollHeight;
@@ -2014,7 +2060,8 @@ async function resumeContinue(key) {
 // 2択そのものが消えてしまうので、クラスの付け替えだけで表す
 function paintNewAccount() {
   const button = $("new-account");
-  button.hidden = !(newAgent === "codex" ? agd.codexMultiAccount : agd.multiAccount);
+  // agy には複数アカウントの仕組みが無い
+  button.hidden = newAgent === "agy" || !(newAgent === "codex" ? agd.codexMultiAccount : agd.multiAccount);
   button.textContent = newAccount;
 }
 $("new-account").onclick = () => {
@@ -2034,7 +2081,7 @@ function paintNewAgent() {
     .forEach(o => o.classList.toggle("on", o.dataset.agent === newAgent));
 }
 function toggleNewAgent() {
-  newAgent = newAgent === "claude" ? "codex" : "claude";
+  newAgent = nextAgent(newAgent);
   paintNewAgent();
 }
 $("new-tabs").onclick = (e) => {

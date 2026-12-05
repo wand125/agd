@@ -1,8 +1,10 @@
 // 検索・要約 Worker との通信、要求の待ち合わせと再起動を管理する。
 // Worker と再索引タイマーは startIndexer の明示呼び出しで開始する。
-import { type IndexTarget, type SearchHit } from "./types";
+import { resolveBackend } from "./summarizer";
+import { type IndexTarget, type SearchHit, type Agent } from "./types";
 import { INDEX_DAYS, getConfig } from "./config";
-import { rolloutEntries, rolloutById, codexNameFor } from "./detect";
+import { rolloutEntries, rolloutById, codexNameFor, transcriptPathFor } from "./detect";
+import { agyConversations, agyConversationById, agyNameFor, agyVirtualPath } from "./agy";
 import { claudeTranscripts, claudeAccountOf, findClaudeTranscript, claudeNameFor } from "./logs";
 import { readHead } from "./transcript";
 
@@ -12,6 +14,9 @@ function indexTargets(): IndexTarget[] {
     .map(f => ({ ...f, agent: "claude" }));
   for (const m of rolloutEntries())
     if (m.id && m.mtime * 1000 > cutoff) out.push({ path: m.path, agent: "codex", account: m.account, sid: m.id, mtime: m.mtime * 1000 });
+  // agy の会話は SQLite の中。仮想パスで渡し、Worker は更新時刻が変わったら読み直す
+  for (const c of agyConversations())
+    if (c.mtime * 1000 > cutoff) out.push({ path: agyVirtualPath(c.id), agent: "agy", sid: c.id, mtime: c.mtime * 1000 });
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
@@ -91,10 +96,10 @@ export function requestSummary(key: string, force = false, throttled = false) {
   if (/^(claude|codex):pid:/.test(k)) return;
   if (throttled && !force && Date.now() - (sumAttempted.get(k) ?? 0) < 10 * 60_000) return;
   sumAttempted.set(k, Date.now());
-  const [agent, sid] = k.split(":") as ["claude" | "codex", string];
+  const [agent, sid] = k.split(":") as [Agent, string];
   if (!sid) return;
-  const path = agent === "claude" ? findClaudeTranscript(sid) : rolloutById(sid)?.path;
-  if (path) workerPost({ type: "summarize", key: k, path, agent, force });
+  const path = transcriptPathFor(agent, sid);
+  if (path) workerPost({ type: "summarize", key: k, path, agent, force, backend: resolveBackend(getConfig().summarizeBackend) });
 }
 
 // Worker の生ヒットに名前・cwd を付与(メイン側のメタ情報を使う)
@@ -104,11 +109,14 @@ export function enrichHits(raw: { path: string; agent: string; sid: string; mtim
     if (h.agent === "claude") {
       try { cwd = readHead(h.path, 200_000).match(/"cwd":"([^"]+)"/)?.[1] ?? ""; } catch {}
       name = claudeNameFor(h.sid, h.path);
+    } else if (h.agent === "agy") {
+      cwd = agyConversationById(h.sid)?.cwd ?? "";
+      name = agyNameFor(h.sid);
     } else {
       cwd = rolloutById(h.sid)?.cwd ?? "";
       name = codexNameFor(h.sid, h.path);
     }
-    return { account: h.agent === "claude" ? claudeAccountOf(h.sid) : rolloutById(h.sid)?.account, agent: h.agent, sid: h.sid, name, cwd, mtime: h.mtime, count: h.count, snippet: h.snippet };
+    return { account: h.agent === "claude" ? claudeAccountOf(h.sid) : h.agent === "agy" ? undefined : rolloutById(h.sid)?.account, agent: h.agent, sid: h.sid, name, cwd, mtime: h.mtime, count: h.count, snippet: h.snippet };
   });
 }
 

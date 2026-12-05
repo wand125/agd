@@ -146,6 +146,47 @@ tailscale serve --bg --http=8787 http://127.0.0.1:8787
 | `AGD_BIND` | バインド先(既定 `127.0.0.1`)。`AGD_TOKEN` 無しで外部に出す指定は起動を拒否する |
 | `AGD_READONLY` | 書き込み系APIをすべて拒否し、閲覧専用にする |
 
+## Antigravity CLI（agy）
+
+Claude Code・Codex と同じように、端末で動いている `agy` を一覧に出し、画面の表示・キー送信・ジャンプ・新規起動（新規パレットで Tab を押して agy を選ぶ）・再開（`agy --conversation <id>`）ができます。
+
+- 会話は `~/.gemini/antigravity-cli/conversation_summaries.db` を読み取り専用で読みます（`AGD_AGY_HOME` で場所を変えられます）。会話の本文は検索用の表から発言ごとに組み立てるので、ログには発言だけが出て、道具の呼び出しは出ません
+- 動いているプロセスと会話は、`--conversation` の指定があればそれ、無ければ作業フォルダと起動時刻で突き合わせます
+- agy には分岐（fork）が無いので、動いているセッションの複製も同じ会話の再開になります
+
+## 要約に使う LLM
+
+カードの 1 行要約は、既定では `claude -p --model haiku` で作ります。OpenAI 互換の `/chat/completions` を持つローカルのサーバーを指定すると、設定画面（⚙）の「1 行要約」で Claude とローカルを切り替えられます（「オフ」で要約を止めます）。選んだものは設定ファイルに保存されます。
+
+```bash
+export AGD_SUMMARY_URL=http://127.0.0.1:11434/v1   # Ollama の例
+export AGD_SUMMARY_MODEL=gemma4:12b                 # URL と両方指定したときだけ選べる
+export AGD_SUMMARY_BACKEND=local                    # 画面で選ぶ前の既定（省略時は claude）
+agd web
+```
+
+- 考える過程を出すモデルは、そのままだと本文が空で返ることがあるので、`reasoning_effort: "none"` を付けて送ります。付けたくないサーバーでは `AGD_SUMMARY_REASONING=` と空にします
+- 要約は `~/.cache/agd/summaries.db` に保存します（検索用の `search.db` が上限を超えて作り直されても消えません）
+
+## 翻訳（オプトイン）
+
+カードの内容が英語のとき、ヘッダーに「訳」ボタンが出て、ローカルの LLM で訳した文と原文を切り替えられます。
+OpenAI 互換の `/chat/completions` を持つサーバー（Ollama・llama.cpp・LM Studio など）を指定したときだけ有効になり、本文はそのサーバーにだけ送ります。
+
+```bash
+export AGD_TRANSLATE_URL=http://127.0.0.1:11434/v1   # Ollama の例
+export AGD_TRANSLATE_MODEL=hf.co/pfnet/plamo-3-translate-8b-GGUF:Q4_K_M  # 既定値
+export AGD_TRANSLATE_TARGET=ja                        # 既定値
+agd web
+```
+
+- 訳すのは、全画面 TUI の最終応答があればそれ、無ければ端末の画面の文字です。コードブロックは訳さずに残します
+- 詳細画面（分割表示の右側を含む）では、上の段の「訳」で端末の画面を、会話ログでは英語の応答ごとの右上の「訳」でその応答を訳します
+- 訳文はボタンを押した時点の内容です。その後に内容が変わると「訳し直す」が出ます
+- モデル名に `plamo` を含むときは PLaMo Translate 用の設定行を、それ以外のモデルには「訳文だけを返す」指示を渡します
+- PLaMo Translate は PLaMo Community License です。商用で使う場合は条件を確認してください
+- 機能は `web/translate.ts`（サーバー）と `web/public/translate.js`（画面）にまとまっています。無効のときは画面側のファイルを読み込みません。不要なら 2 つのファイルと、本体の呼び出し（`api.ts` と `app.js` で `translate` を含む数行）を消せば外せます
+
 ## MCP（オプトイン）
 
 UI とは別に、`127.0.0.1:8790/mcp` で Streamable HTTP の MCP サーバーを起動できます。

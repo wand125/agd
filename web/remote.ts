@@ -149,14 +149,15 @@ export async function remoteSessions(h: RemoteHost): Promise<Session[]> {
   // agents に出ないもの(codex や、agents が使えない環境)はペインから拾う
   for (const p of panes) {
     if (usedPane.has(p.paneId)) continue;
-    if (!/^(claude|codex|node)$/.test(p.cmd)) continue;
+    if (!/^(claude|codex|agy|node)$/.test(p.cmd)) continue;
     // cmd が node のときは実体が分からない。tmux のセッション名(codex:0.0 など)
     // から推測する。誤って claude 扱いにすると、同名のカードが並んだときに
     // どちらか判別できなくなる
     const isCodex = p.cmd === "codex" || /(^|\W)codex/i.test(p.target);
+    const agent = p.cmd === "agy" ? "agy" : isCodex ? "codex" : "claude";
     out.push({
-      key: `${isCodex ? "codex" : "claude"}:${h.host}:${p.paneId}`,
-      agent: isCodex ? "codex" : "claude",
+      key: `${agent}:${h.host}:${p.paneId}`,
+      agent,
       sid: "",
       name: `${label}/${p.target}`,
       cwd: p.cwd,
@@ -237,7 +238,7 @@ async function remoteLaunch(h: RemoteHost, cwd: string, cmd: string): Promise<st
 }
 
 export async function remoteNew(h: RemoteHost, agent: string, cwd: string): Promise<string> {
-  return remoteLaunch(h, cwd, agent === "codex" ? "codex" : "claude");
+  return remoteLaunch(h, cwd, agent === "codex" || agent === "agy" ? agent : "claude");
 }
 
 // 会話を引き継いで別セッションとして分岐する(母艦の openResume と同じ考え方)。
@@ -247,6 +248,7 @@ export async function remoteResume(h: RemoteHost, agent: string, sid: string,
                                    cwd: string, fork = false): Promise<string> {
   const cmd = agent === "claude"
     ? `claude --resume ${q(sid)}${fork ? " --fork-session" : ""}`
+    : agent === "agy" ? `agy --conversation ${q(sid)}`
     : `codex ${fork ? "fork" : "resume"} ${q(sid)}`;
   return remoteLaunch(h, cwd, cmd);
 }

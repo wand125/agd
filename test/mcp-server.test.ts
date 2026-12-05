@@ -60,7 +60,7 @@ test("HTTP OAuth flow exposes metadata, registers, authorizes and exchanges a fo
   const client = await registered.json();
   const params = f.params(); params.set("client_id", client.client_id);
   const page = await request("/authorize?" + params);
-  expect(page.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(page.headers.get("referrer-policy")).toBe("same-origin");
   const ticket = (await page.text()).match(/name="ticket" value="([^"]+)"/)![1];
   const authorized = await request("/authorize", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: issuer }, body: new URLSearchParams({ ticket, passphrase: f.options.passphrase }) });
   expect(authorized.status).toBe(303);
@@ -100,4 +100,22 @@ test("clientIp trusts cf-connecting-ip only from loopback", () => {
   expect(clientIp(req, "127.0.0.1")).toBe("203.0.113.5");
   expect(clientIp(req, "192.0.2.9")).toBe("192.0.2.9");
   expect(clientIp(new Request("http://x/", { headers: { "cf-connecting-ip": "bad value" } }), "127.0.0.1")).toBe("127.0.0.1");
+});
+
+test("consent page lets browsers submit with a real Origin and follow the redirect to the registered client", async () => {
+  const f = oauthFixture();
+  const t = toolFixture(false);
+  const handler = createMcpHandler({ oauth: f.oauth, tools: t.tools, audit: t.audit });
+  const { client_id } = f.oauth.register({ client_name: "t", redirect_uris: [redirect] }, "ip");
+  const challenge = new Bun.CryptoHasher("sha256").update(verifier).digest("base64url");
+  const q = new URLSearchParams({ client_id, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256", resource: issuer + "/mcp" });
+  const page = await handler(new Request(issuer + "/authorize?" + q));
+  expect(page.status).toBe(200);
+  expect(page.headers.get("referrer-policy")).toBe("same-origin");
+  expect(page.headers.get("content-security-policy")).toContain(`form-action 'self' ${new URL(redirect).origin};`);
+  // Origin: null は引き続き拒否する
+  expect((await handler(new Request(issuer + "/authorize", { method: "POST", headers: { Origin: "null" } }))).status).toBe(403);
+  // 登録されていない戻り先では画面を出さない
+  q.set("redirect_uri", "https://evil.example/cb");
+  expect((await handler(new Request(issuer + "/authorize?" + q))).status).toBe(400);
 });

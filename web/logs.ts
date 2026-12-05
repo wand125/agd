@@ -269,8 +269,14 @@ export const CODEX_SLASH: [string, string][] = [
   ["/mcp", "MCPサーバー表示"], ["/undo", "直前の変更を取り消し"], ["/logout", "ログアウト"], ["/quit", "終了"],
 ];
 
+// Antigravity CLI(agy)。実行ファイルの中で確認できたものだけ
+export const AGY_SLASH: [string, string][] = [
+  ["/clear", "会話をクリア"], ["/permissions", "権限設定"], ["/usage", "使用量・上限を表示"],
+];
+
 export function customCommands(agent: string, cwd: string): [string, string][] {
   const out: [string, string][] = [];
+  if (agent === "agy") return out;   // agy のカスタムコマンドの置き場所は未対応
   const dirs = agent === "codex"
     ? CODEX_HOMES.map(h => h.prompts)
     : [join(HOME, ".claude", "commands"), cwd ? join(cwd, ".claude", "commands") : ""];

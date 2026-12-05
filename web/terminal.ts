@@ -582,8 +582,10 @@ async function openInTerminal(inner: string): Promise<string> {
 // 実行中セッションの複製(Ctrl+C)は必ず fork を使う
 export async function openResume(agent: string, sid: string, cwd: string, fork = false, account?: string): Promise<string> {
   const q = shq;
+  // agy には分岐(fork)が無いので、複製でも同じ会話を再開する
   const inner = agent === "claude"
     ? `cd ${q(cwd)} && ${claudeCommand(account)} --resume ${q(sid)}${fork ? " --fork-session" : ""}`
+    : agent === "agy" ? `cd ${q(cwd)} && agy --conversation ${q(sid)}`
     : `cd ${q(cwd)} && ${codexCommand(account)} ${fork ? "fork" : "resume"} ${q(sid)}`;
   return await openInTerminal(inner);
 }
@@ -609,6 +611,7 @@ export function codexCommand(account?: string, bin = "codex"): string {
 export async function openNew(agent: string, cwd: string, account?: string, launch?: { bin: string; args: string[] }, detached = false): Promise<string> {
   const cmd = agent === "codex"
     ? codexCommand(account, launch?.bin) + (launch ? launch.args.map(a => " " + shq(a)).join("") : "")
+    : agent === "agy" ? "agy"
     : claudeCommand(account);
   const inner = `cd ${shq(cwd)} && ${cmd}`;
   if (detached) return await openDetachedTmux(inner);

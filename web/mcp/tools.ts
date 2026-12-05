@@ -3,7 +3,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { HOME, READONLY, codexHomeByLabel, claudeConfigDirByLabel } from "../config";
 import { getSnapshot, remoteOf, remoteCacheFor, remoteHostOf } from "../poll";
-import { rolloutById } from "../detect";
+import { rolloutById, transcriptPathFor } from "../detect";
 import { findClaudeTranscript } from "../logs";
 import { readTranscript, type LogEntry } from "../transcript";
 import { LAUNCH_PROFILES, launchProfile } from "../launch-profiles";
@@ -55,8 +55,9 @@ export const defaultDependencies: ToolDependencies = {
   async transcript(s) {
     const h = s.remote && remoteHostOf(s.remote.host);
     if (s.remote && !h) throw new Error("Remote host is unavailable");
-    const path = h ? await syncRemoteTranscript(h, s.agent, s.sid)
-      : s.agent === "claude" ? findClaudeTranscript(s.sid) : rolloutById(s.sid)?.path;
+    // リモートの agy は会話を取り寄せない(SQLite のため)
+    const path = h ? (s.agent === "agy" ? null : await syncRemoteTranscript(h, s.agent, s.sid))
+      : transcriptPathFor(s.agent, s.sid);
     return path ? readTranscript(path, s.agent) : [];
   },
   async capture(s) {
@@ -88,6 +89,10 @@ export const defaultDependencies: ToolDependencies = {
   },
   cwd: allowedCwd,
   account(agent, label) {
+    if (agent === "agy") {
+      if (label !== undefined) throw new Error("agy has no account labels");
+      return "";
+    }
     const account = (agent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label);
     if (label !== undefined && account.label !== label) throw new Error("Unknown account label");
     return account.label;
@@ -100,13 +105,13 @@ const schema = (properties: Record<string, object>, required: string[] = []): To
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const write = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 const definitions: Tool[] = [
-  { name: "list_sessions", description: "List Claude and Codex sessions. Use the returned id for other tools.", inputSchema: schema({}), annotations: read },
+  { name: "list_sessions", description: "List Claude, Codex and Antigravity (agy) sessions. Use the returned id for other tools.", inputSchema: schema({}), annotations: read },
   { name: "get_session", description: "Read a session and recent conversation. Bodies are limited to 4000 characters; tool calls/results are one-line summaries.", inputSchema: schema({ id, max_entries: { type: "integer", minimum: 1, maximum: 100, default: 20 } }, ["id"]), annotations: read },
   { name: "get_last_reply", description: "Read the latest assistant reply, up to 20000 characters.", inputSchema: schema({ id }, ["id"]), annotations: read },
   { name: "send_message", description: "Send text followed by Enter. Waiting prompts must be answered with answer_prompt.", inputSchema: schema({ id, text: { type: "string", minLength: 1, maxLength: 8000 } }, ["id", "text"]), annotations: write },
   { name: "answer_prompt", description: "Answer a waiting prompt with a 1-based option number or an exact option label. May approve terminal actions.", inputSchema: schema({ id, choice: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", minLength: 1 }] } }, ["id", "choice"]), annotations: write },
   { name: "interrupt", description: "Send Escape to a running session.", inputSchema: schema({ id }, ["id"]), annotations: { ...write, idempotentHint: true } },
-  { name: "start_session", description: "Start a local session in an existing directory under HOME; no directories are created. The new session appears on the next poll.", inputSchema: schema({ agent: { type: "string", enum: ["claude", "codex"], default: "claude" }, cwd: { type: "string", minLength: 1 }, account: { type: "string", minLength: 1 }, profile: { type: "string", enum: Object.keys(LAUNCH_PROFILES), description: "Optional launch preset. codex-nomcp: Codex with every MCP server, plugins, ChatGPT apps and built-in web search disabled (verified with `codex mcp list` before launch; refuses to start otherwise)" } }, ["cwd"]), annotations: write },
+  { name: "start_session", description: "Start a local session in an existing directory under HOME; no directories are created. The new session appears on the next poll.", inputSchema: schema({ agent: { type: "string", enum: ["claude", "codex", "agy"], default: "claude" }, cwd: { type: "string", minLength: 1 }, account: { type: "string", minLength: 1 }, profile: { type: "string", enum: Object.keys(LAUNCH_PROFILES), description: "Optional launch preset. codex-nomcp: Codex with every MCP server, plugins, ChatGPT apps and built-in web search disabled (verified with `codex mcp list` before launch; refuses to start otherwise)" } }, ["cwd"]), annotations: write },
 ];
 const writing = new Set(["send_message", "answer_prompt", "interrupt", "start_session"]);
 
@@ -192,7 +197,7 @@ export class McpTools {
   private async mutate(name: string, args: Record<string, unknown>, event: { client: string; tool: string; session?: string; text?: string }) {
     if (name === "start_session") {
       const agent = args.agent ?? "claude";
-      if (agent !== "claude" && agent !== "codex") throw new Error("agent must be claude or codex");
+      if (agent !== "claude" && agent !== "codex" && agent !== "agy") throw new Error("agent must be claude, codex or agy");
       if (typeof args.cwd !== "string" || !args.cwd) throw new Error("cwd is required");
       if (args.account !== undefined && (typeof args.account !== "string" || !args.account)) throw new Error("Invalid account label");
       const cwd = this.deps.cwd(args.cwd);

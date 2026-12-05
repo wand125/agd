@@ -2,6 +2,8 @@
 // server.ts(メインスレッド)と search-worker.ts(Worker)の両方から使う。
 // それぞれのスレッドが自分のキャッシュインスタンスを持つ(モジュールはスレッドごとに評価される)。
 import { statSync, openSync, readSync, closeSync } from "fs";
+import { readAgyTranscript, agyIdFromPath } from "./agy";
+import type { Agent } from "./types";
 
 export type LogEntry = { role: string; title?: string; text: string; ts?: string };
 
@@ -135,7 +137,9 @@ type TranscriptCache = { offset: number; entries: LogEntry[] };
 const transcriptCache = new Map<string, TranscriptCache>();
 const TRANSCRIPT_CACHE_MAX = 8;
 
-export function readTranscript(path: string, agent: "claude" | "codex"): LogEntry[] {
+export function readTranscript(path: string, agent: Agent): LogEntry[] {
+  // agy の会話は SQLite にあり、path は仮想パス(<db>#<id>)
+  if (agent === "agy") return readAgyTranscript(agyIdFromPath(path));
   let st;
   try { st = statSync(path); } catch { return []; }
   let c = transcriptCache.get(path);

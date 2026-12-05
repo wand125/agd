@@ -4,14 +4,16 @@
 import { join } from "path";
 import { TOKEN, PORT, BIND, READONLY, getConfig, saveConfig, HOME, codexHomeByLabel, claudeConfigDirByLabel } from "./config";
 import { getSnapshot, remoteOf, remoteHostBySid, remoteHosts, remoteCacheFor, REMOTE_STALE_MS, deleteRemoteCache, pollRemotes, remoteCacheList, localTtyForRemote, remoteHostOf, addWsClient, assetVersion, removeWsClient } from "./poll";
-import { claudeAccountOf, findClaudeTranscript, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
-import { rolloutById } from "./detect";
+import { claudeAccountOf, findClaudeTranscript, fileAllowedBy, searchLogs, CODEX_SLASH, CLAUDE_SLASH, AGY_SLASH, customCommands, claudeSubagentsDir, listSubagents } from "./logs";
+import { rolloutById, transcriptPathFor } from "./detect";
 import { existsSync, statSync, mkdirSync, readdirSync } from "fs";
 import { isWorkerReady, workerSearch, enrichHits, getWorkerProgress, requestSummary } from "./index-client";
 import { launchProfile, listLaunchProfiles } from "./launch-profiles";
 import { sshHostName, tmuxBin, sendKeysToTty, sendKeyToTty, openNew, sendToTty, closeTty, focusTty, tmuxTargetForTty, openRemoteAttach, openResume } from "./terminal";
 import { remoteKey, remoteNew, syncRemoteTranscript, remoteSend, remoteClose, remoteSelectPane, remoteResume } from "./remote";
 import { readTranscript, truncateEntry } from "./transcript";
+import { handleTranslate, translateClientConfig } from "./translate";
+import { resolveBackend, summaryBackends, SUMMARY_BACKENDS } from "./summarizer";
 const INDEX_HTML = join(import.meta.dir, "public", "index.html");
 
 const COOKIE = "agd_token";
@@ -133,7 +135,7 @@ export function createServer(): Bun.Serve.Options<undefined> {
     // フロントの JS はいずれも no-store(更新が即反映されないと調査が難しくなる)。
     // パスは許可リストで固定し、任意のファイルを読ませない。
     {
-      const JS = new Set(["/app.js", "/i18n.js", "/core.js", "/mobile.js"]);
+      const JS = new Set(["/app.js", "/i18n.js", "/core.js", "/mobile.js", "/translate.js"]);
       if (JS.has(url.pathname))
         return new Response(Bun.file(join(import.meta.dir, "public", url.pathname.slice(1))), { headers: noCache });
     }
@@ -192,7 +194,7 @@ export function createServer(): Bun.Serve.Options<undefined> {
     if (url.pathname === "/api/slash") {
       const agent = url.searchParams.get("agent") ?? "claude";
       const cwd = url.searchParams.get("cwd") ?? "";
-      const builtins = agent === "codex" ? CODEX_SLASH : CLAUDE_SLASH;
+      const builtins = agent === "codex" ? CODEX_SLASH : agent === "agy" ? AGY_SLASH : CLAUDE_SLASH;
       const seen = new Set(builtins.map(([c]) => c));
       const custom = customCommands(agent, cwd).filter(([c]) => !seen.has(c));
       return Response.json({ commands: [...builtins, ...custom].map(([cmd, desc]) => ({ cmd, desc })) });
@@ -202,6 +204,8 @@ export function createServer(): Bun.Serve.Options<undefined> {
         const body = await req.json();
         if (typeof body.macNotify === "boolean") getConfig().macNotify = body.macNotify;
         if (typeof body.summarize === "boolean") getConfig().summarize = body.summarize;
+        if (SUMMARY_BACKENDS.includes(body.summarizeBackend))
+          getConfig().summarizeBackend = body.summarizeBackend;
         await saveConfig();
       }
       // AGD_PATH_STRIP: 表示上「…」に短縮する共通パスプレフィックス(例: ~/projects)
@@ -215,6 +219,8 @@ export function createServer(): Bun.Serve.Options<undefined> {
       return Response.json({
         ...getConfig(), pathStrip, readOnly: READONLY,
         sshHost: await sshHostName(), tmuxBin: tmuxBin(),
+        translate: translateClientConfig(),
+        summarizeBackend: resolveBackend(getConfig().summarizeBackend), summaryBackends: summaryBackends(),
       });
     }
     if (req.method === "POST" && url.pathname === "/api/key") {
@@ -246,7 +252,7 @@ export function createServer(): Bun.Serve.Options<undefined> {
       const rmNew = remoteOf(String(cardKey ?? ""));
       if (rmNew) {
         if (lp) return Response.json({ error: "profile is not supported for remote hosts" }, { status: 400 });
-        const rr = await remoteNew(rmNew.h, agent === "codex" ? "codex" : "claude", abs);
+        const rr = await remoteNew(rmNew.h, agent === "codex" || agent === "agy" ? agent : "claude", abs);
         if (rr.startsWith("error")) return Response.json({ error: rr.replace(/^error:\s*/, "") }, { status: 400 });
         return Response.json({ result: rr });
       }
@@ -256,11 +262,13 @@ export function createServer(): Bun.Serve.Options<undefined> {
           return Response.json({ error: "mkdir failed: " + (e?.message ?? e) }, { status: 400 });
         }
       }
-      const localAgent = agent === "codex" ? "codex" : "claude";
+      const localAgent = agent === "codex" || agent === "agy" ? agent : "claude";
       const card = getSnapshot().sessions.find(s => s.key === cardKey && s.agent === localAgent && !s.remote);
       const label = account ?? card?.account ?? (card?.sid
         ? (localAgent === "codex" ? rolloutById(card.sid)?.account : claudeAccountOf(card.sid)) : undefined);
-      const resolvedAccount = (localAgent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label).label;
+      // agy には複数アカウントの仕組みが無い
+      const resolvedAccount = localAgent === "agy" ? undefined
+        : (localAgent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label).label;
       let launch: { bin: string; args: string[]; disabled: string[] } | undefined;
       if (lp) {
         try { launch = await lp.prepare(abs, resolvedAccount); } catch (e: any) {
@@ -286,13 +294,14 @@ export function createServer(): Bun.Serve.Options<undefined> {
       const rh = remoteHostBySid(sid);
       let path = rh
         ? await syncRemoteTranscript(rh, agent === "claude" ? "claude" : "codex", sid)
-        : (agent === "claude" ? findClaudeTranscript(sid) : rolloutById(sid)?.path);
+        : transcriptPathFor(agent, sid);
       if (!rh && sub && agent === "claude" && /^[A-Za-z0-9_-]+$/.test(sub)) {
         const dir = claudeSubagentsDir(sid);
         path = dir ? join(dir, `agent-${sub}.jsonl`) : null;
       }
-      if (!path || !existsSync(path)) return Response.json({ entries: [], start: 0, total: 0 });
-      const all = readTranscript(path, agent === "claude" ? "claude" : "codex");
+      // agy は仮想パス(SQLite の中)なので存在確認しない
+      if (!path || (agent !== "agy" && !existsSync(path))) return Response.json({ entries: [], start: 0, total: 0 });
+      const all = readTranscript(path, agent === "claude" || agent === "agy" ? agent : "codex");
       // ?entry=N → 該当エントリの全文(切り詰めなし)
       const entryIdx = url.searchParams.get("entry");
       if (entryIdx !== null) return Response.json({ entry: all[Number(entryIdx)] ?? null });
@@ -376,6 +385,8 @@ export function createServer(): Bun.Serve.Options<undefined> {
         return Response.json({ ok: true, remotes: getConfig().remotes });
       }
     }
+    // 翻訳モジュール(オプトイン)。読むだけで何も変えないので READONLY でも使える
+    if (req.method === "POST" && url.pathname === "/api/translate") return handleTranslate(req);
     if (req.method === "POST" && url.pathname === "/api/summarize") {
       const { key } = await req.json();
       if (!key) return Response.json({ error: "key required" }, { status: 400 });
@@ -448,14 +459,15 @@ export function createServer(): Bun.Serve.Options<undefined> {
       // cwd は母艦に存在せず、仮に存在しても母艦で起動してしまうため
       const rmRes = remoteOf(String(cardKey ?? ""));
       if (rmRes) {
-        const rr = await remoteResume(rmRes.h, agent === "codex" ? "codex" : "claude",
+        const rr = await remoteResume(rmRes.h, agent === "codex" || agent === "agy" ? agent : "claude",
                                       String(sid ?? ""), String(cwd ?? ""), !!fork || isRunning);
         if (rr.startsWith("error")) return Response.json({ error: rr.replace(/^error:\s*/, "") }, { status: 400 });
         return Response.json({ result: rr });
       }
       const label = account ?? getSnapshot().sessions.find(s => s.agent === agent && !s.remote && s.sid === sid)?.account
-        ?? (agent === "codex" ? rolloutById(sid)?.account : claudeAccountOf(sid));
-      const resolvedAccount = (agent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label).label;
+        ?? (agent === "codex" ? rolloutById(sid)?.account : agent === "agy" ? undefined : claudeAccountOf(sid));
+      const resolvedAccount = agent === "agy" ? undefined
+        : (agent === "codex" ? codexHomeByLabel : claudeConfigDirByLabel)(label).label;
       const r = await openResume(agent, sid, cwd, !!fork || isRunning, resolvedAccount);
       if (r.startsWith("error")) return Response.json({ error: r.replace(/^error:\s*/, "") }, { status: 500 });
       return Response.json({ result: r });
