@@ -233,7 +233,7 @@ export function createServer(): Bun.Serve.Options<undefined> {
       return Response.json({ result: r });
     }
     if (req.method === "POST" && url.pathname === "/api/new") {
-      const { agent, cwd, create, cardKey, account, profile } = await req.json();
+      const { agent, cwd, create, cardKey, account, profile, detached } = await req.json();
       const abs = String(cwd ?? "").replace(/^~(?=\/|$)/, HOME);
       if (!abs.startsWith("/")) return Response.json({ error: "invalid cwd" }, { status: 400 });
       // 起動プリセットは名前でだけ受け取る(引数の素通しはしない)
@@ -267,7 +267,7 @@ export function createServer(): Bun.Serve.Options<undefined> {
           return Response.json({ error: `profile ${lp.name}: ` + String(e?.message ?? e).slice(0, 300) }, { status: 500 });
         }
       }
-      const r = await openNew(localAgent, abs, resolvedAccount, launch);
+      const r = await openNew(localAgent, abs, resolvedAccount, launch, detached === true);
       // 起動できなかったときは error として返す。UI 側は result しか見ないと
       // 失敗を成功として扱ってしまう
       if (r.startsWith("error")) return Response.json({ error: r.replace(/^error:\s*/, "") }, { status: 500 });

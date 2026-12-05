@@ -604,11 +604,14 @@ export function codexCommand(account?: string, bin = "codex"): string {
 
 // launch は起動プリセット(launch-profiles.ts)が組み立てた実行ファイルと引数。
 // API の入力をここへ直接通さないこと(引数は shq で 1 つずつ包むが、中身はプリセット側で決める)
-export async function openNew(agent: string, cwd: string, account?: string, launch?: { bin: string; args: string[] }): Promise<string> {
+// detached=true: iTerm のタブを開かず、tmux セッションだけを裏で起こす（一覧・送信・画面取得はタブありと同じ。
+// 見たくなったら tmux attach かカードのジャンプで開く）。TaskDesk のタスク管理エージェントなど、人が見ない常駐用
+export async function openNew(agent: string, cwd: string, account?: string, launch?: { bin: string; args: string[] }, detached = false): Promise<string> {
   const cmd = agent === "codex"
     ? codexCommand(account, launch?.bin) + (launch ? launch.args.map(a => " " + shq(a)).join("") : "")
     : claudeCommand(account);
   const inner = `cd ${shq(cwd)} && ${cmd}`;
+  if (detached) return await openDetachedTmux(inner);
   // sh() は終了コードも stderr も捨てるため、iTerm が開けなくても "ok" を
   // 返していた(GUI ログインしていないヘッドレス環境では必ず失敗する)
   return await openInTerminal(inner);
