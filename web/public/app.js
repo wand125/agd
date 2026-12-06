@@ -37,11 +37,10 @@ function togglePin(key) {
   render();
 }
 // カードを見た目の順序で移動(delta: ±1=左右, ±列数=上下)。対象位置のカードと入れ替える
-function moveCard(key, delta) {
-  const list = orderedFiltered();
+// 並列表示の一覧からも使う: そのときは一覧の並び(list)を渡し、±1 を上下として扱う(vertical=true)
+function moveCard(key, delta, list = orderedFiltered(), vertical = Math.abs(delta) > 1) {
   const idx = list.findIndex(s => s.key === key);
   if (idx < 0) { toast(t("toast.noCardSelected")); return; }
-  const vertical = Math.abs(delta) > 1;
   const dirLabel = vertical ? (delta < 0 ? t("dir.up") : t("dir.down")) : (delta < 0 ? t("dir.prev") : t("dir.next"));
   const cur = list[idx], nb = list[idx + delta];
   if (!nb) { toast(delta < 0 ? t("toast.atStart") : t("toast.atEnd")); return; }
@@ -565,7 +564,13 @@ function renderList() {
   // ピン留めしたものを先頭に。ピン同士は留めた順(グリッドと同じ規則)を保つ
   const rank = (s) => { const i = pinned.indexOf(s.key); return i < 0 ? 1e9 : i; };
   const byPin = (a, b) => rank(a) - rank(b);
-  const running = agd.sessions.filter(s => s.running).sort(byPin);
+  // 動いているものは画面一覧と同じ並び(固定順なら cardOrder)に揃える。並列表示の ⇧J/⇧K がこの順を入れ替える
+  const stable = ($("sort-mode")?.value ?? "stable") === "stable";
+  const ord = new Map(cardOrder.map((k, i) => [k, i]));
+  const byOrder = (a, b) => (ord.get(a.key) ?? 1e9) - (ord.get(b.key) ?? 1e9);
+  const running = agd.sessions.filter(s => s.running);
+  if (stable) running.sort(byOrder);
+  running.sort(byPin);
   const resumable = agd.sessions.filter(s => !s.running && !archived.has(s.key)).sort(byPin);
   const rr = $("running-rows");
   rr.innerHTML = "";
@@ -1363,6 +1368,16 @@ function keySplit(e) {
     // SELECT を除外している)。Ctrl+N は既存の複製なので明示的に外す
     if (e.key === "n" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openNew(); return true; }
     if (e.key === "r" && listKey) { e.preventDefault(); resumeSelected(listKey); return true; }
+    // ⇧J / ⇧K: 選択中のセッションを一覧の中で下 / 上へ入れ替える(画面一覧の ⇧J/⇧K と同じ並びを動かす)。
+    // 動いているセッションだけが対象。ピンの内外はまたがない(moveCard の規則)
+    if (e.shiftKey && !e.ctrlKey && !e.metaKey && (e.key === "J" || e.key === "K") && listKey) {
+      e.preventDefault();
+      const running = [...document.querySelectorAll("#running-rows .resume-row")]
+        .map(r => sessionOf(r.dataset.key)).filter(Boolean);
+      if (!running.some(s => s.key === listKey)) { toast(t("toast.reorderRunningOnly")); return true; }
+      moveCard(listKey, e.key === "J" ? 1 : -1, running, true);
+      return true;
+    }
     if (splitPane === "list") {
       if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); setSel(idx < 0 ? 0 : idx + 1); return true; }
       if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); setSel(idx < 0 ? 0 : idx - 1); return true; }
